@@ -67,6 +67,8 @@ class Controller extends EventEmitter {
     this.store.on('change', () => this._syncCameras().catch((e) => this.log.error(e.message)));
     await this._syncCameras();
     this.stateTimer = setInterval(() => {
+      // simulated heads move without telling anyone: keep the preview fluid while any is moving
+      for (const c of this.cameras.values()) if (c.config.simulate && c.transport?.camera && (c.transport.camera.pan.moving || c.transport.camera.tilt.moving || c.transport.camera.zoom.moving)) this.dirty = true;
       if (!this.dirty) return;
       this.dirty = false;
       this.emit('state', this.getState());
@@ -221,7 +223,7 @@ class Controller extends EventEmitter {
       easings: listEasings(),
       protocols: Object.entries(PROTOCOLS).map(([id, p]) => ({ id, label: p.label, defaultPort: p.defaultPort })),
       // What config.json says (not the runtime --simulate override) – the Settings dialog edits this.
-      cameraSettings: this.config.cameras.map((c) => ({ id: c.id, name: c.name, ip: c.ip, protocol: c.protocol, port: c.port, enabled: c.enabled, simulate: c.simulate })),
+      cameraSettings: this.config.cameras.map((c) => ({ id: c.id, name: c.name, ip: c.ip, protocol: c.protocol, port: c.port, enabled: c.enabled, simulate: c.simulate, videoUrl: c.videoUrl })),
       settings: {
         server: { ...this.config.server, token: this.config.server.token ? '••••••' : '' },
         update: { ...this.config.update, token: this.config.update.token ? '••••••' : '' },
@@ -230,6 +232,7 @@ class Controller extends EventEmitter {
       server: this.hooks.serverStatus?.() || null,
       update: this.hooks.updateStatus?.() || null,
       verbose: this.logger.verbose,
+      video: this.hooks.videoStatus?.() || { available: false, streams: {} },
     };
   }
 
@@ -299,11 +302,11 @@ const ACTIONS = {
     return { homed: cams.map((c) => c.id) };
   },
 
-  /** Joystick: pan/tilt/zoom in -1..1, speed 0..1. Stops by itself after ttlMs without a refresh. */
+  /** Joystick: analog pan/tilt/zoom in -1..1 (±1 = full deflection), speed 0..1 = maximum. Stops by itself after ttlMs without a refresh. */
   jog(p) {
     const cam = this.resolveCamera(p.camera);
     this.engine.cancel({ cameraIds: [cam.id], stop: false });
-    const dir = (v) => Math.sign(Number(v) || 0);
+    const dir = (v) => Math.max(-1, Math.min(1, Number(v) || 0)); // analog: -1..1
     cam.jog({
       pan: dir(p.pan),
       tilt: dir(p.tilt),
@@ -440,6 +443,7 @@ const ACTIONS = {
         if (c.viscaAddress !== undefined) next.viscaAddress = Number(c.viscaAddress) || 1;
         if (c.enabled !== undefined) next.enabled = c.enabled !== false;
         if (c.simulate !== undefined) next.simulate = c.simulate === true;
+        if (c.videoUrl !== undefined) next.videoUrl = String(c.videoUrl || '').trim();
         return next;
       });
     });
@@ -506,6 +510,11 @@ const ACTIONS = {
   revertUpdate() {
     if (!this.hooks.revertUpdate) throw new ActionError('updates are not available here', 501);
     return this.hooks.revertUpdate();
+  },
+  testVideo(p) {
+    if (!this.hooks.testVideo) throw new ActionError('not available here', 501);
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(String(p.url || ''))) throw new ActionError('enter a stream URL such as rtsp://192.168.1.101:554/...');
+    return this.hooks.testVideo(p);
   },
   openConfigFolder() {
     if (!this.hooks.openConfigFolder) throw new ActionError('not available here', 501);

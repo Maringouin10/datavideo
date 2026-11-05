@@ -50,6 +50,8 @@ const DEFAULTS = Object.freeze({
     fallbackTiltSpeedIndex: 8,
   },
   polling: { intervalMs: 300 },
+  // Live preview: ffmpeg turns each camera's RTSP stream into images for the UI.
+  video: { enabled: true, ffmpegPath: '', fps: 15, width: 960 },
   update: { repo: 'maringouin10/datavideo', channel: 'release', branch: 'main', fallbackToBranch: true, token: '', apiBase: 'https://api.github.com' },
   cameras: [],
   scenes: [],
@@ -136,6 +138,11 @@ function normalizeConfig(raw) {
 
   cfg.testMode = cfg.testMode === true;
 
+  cfg.video.enabled = cfg.video.enabled !== false;
+  cfg.video.ffmpegPath = String(cfg.video.ffmpegPath || '');
+  cfg.video.fps = num(cfg.video.fps, 15, { min: 1, max: 30 }, warn, 'video.fps');
+  cfg.video.width = num(cfg.video.width, 960, { min: 160, max: 1920, int: true }, warn, 'video.width');
+
   cfg.polling.intervalMs = num(cfg.polling.intervalMs, 300, { min: 100, max: 5000 }, warn, 'polling.intervalMs');
 
   // ---- update
@@ -184,6 +191,8 @@ function normalizeConfig(raw) {
       limits,
       motion: merge(cfg.motion, isObj(c.motion) ? c.motion : {}),
       pollIntervalMs: cfg.polling.intervalMs,
+      // e.g. rtsp://192.168.1.101:554/... – copy it from the camera's web page
+      videoUrl: typeof merged.videoUrl === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(merged.videoUrl.trim()) ? merged.videoUrl.trim() : '',
     });
   });
 

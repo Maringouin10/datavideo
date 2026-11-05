@@ -15,6 +15,12 @@ contextBridge.exposeInMainWorld('ptz', {
     if (!r || !r.ok) throw new Error(r ? r.error : 'no response');
     return r.result;
   },
+  /** Live video frames: callback(cameraId, jpegBytes). Returns an unsubscribe function. */
+  onFrame: (callback) => {
+    const listener = (_event, id, jpeg) => callback(id, jpeg);
+    ipcRenderer.on('ptz:frame', listener);
+    return () => ipcRenderer.removeListener('ptz:frame', listener);
+  },
   /** Subscribe to {type:'state'|'log'|'update', data}. Returns an unsubscribe function. */
   on: (callback) => {
     const listener = (_event, message) => callback(message);

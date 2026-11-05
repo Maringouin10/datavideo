@@ -20,6 +20,7 @@ const { Controller } = require('./controller');
 const { ApiServer } = require('./api/http-server');
 const { endpointCatalog } = require('./api/routes');
 const { Updater } = require('./updater/updater');
+const { VideoManager, findFfmpeg } = require('./video/video');
 
 /**
  * @param {{appRoot:string, bundledRoot:string, userDataDir:string, overlay:object|null,
@@ -79,6 +80,12 @@ function start(ctx) {
   });
 
   let api = null;
+  const video = new VideoManager({
+    logger,
+    ffmpeg: findFfmpeg({ configured: store.config.video.ffmpegPath, resourcesPath: process.resourcesPath }),
+    options: { fps: store.config.video.fps, width: store.config.video.width },
+  });
+  if (!video.ffmpeg) logger.scope('video').warn('ffmpeg not found: live video is off (install it, or use the .dmg/installer which includes it)');
   const controller = new Controller({
     configStore: store,
     logger,
@@ -86,6 +93,11 @@ function start(ctx) {
     forceSimulate: simulate,
     hooks: {
       serverStatus: () => api?.status() || null,
+      videoStatus: () => video.status(),
+      testVideo: async ({ url }) => {
+        const r = await video.snapshot(String(url || '').trim());
+        return r.ok ? { ok: true, ms: r.ms, image: `data:image/jpeg;base64,${r.jpeg.toString('base64')}` } : r;
+      },
       updateStatus: () => updater.status(),
       checkUpdate: () => updater.check(),
       installUpdate: () => updater.install(),
@@ -99,6 +111,19 @@ function start(ctx) {
   api = new ApiServer({ controller, getConfig: () => store.config, logger });
 
   controller.on('state', (s) => send('state', s));
+
+  // ---- live video: one ffmpeg per camera with an RTSP URL (not in test mode: simulated view) ----
+  const syncVideo = () =>
+    video.sync(store.config.cameras.map((c) => ({
+      id: c.id,
+      url: c.videoUrl,
+      active: store.config.video.enabled && c.enabled && !controller.simulateAll,
+    })));
+  store.on('change', syncVideo);
+  video.on('status', () => controller.markDirty());
+  video.on('frame', (id, jpeg) => {
+    if (win && !win.isDestroyed() && !win.isMinimized()) win.webContents.send('ptz:frame', id, jpeg);
+  });
   logger.on('entry', (e) => send('log', e));
   updater.on('status', (s) => {
     send('update', s);
@@ -198,6 +223,7 @@ function start(ctx) {
     log.info(`${appInfo.name} ${pkg.version}${ctx.overlay ? ' (downloaded update)' : ''} – config: ${store.file}${simulate ? ' – SIMULATION MODE' : ''}`);
     await controller.init();
     await api.start();
+    syncVideo();
     createWindow();
     app.on('activate', () => {
       if (!BrowserWindow.getAllWindows().length) createWindow();
@@ -211,6 +237,7 @@ function start(ctx) {
     if (quitting) return;
     quitting = true;
     e.preventDefault();
+    video.stop();
     Promise.allSettled([api.stop(), controller.shutdown()]).finally(() => app.exit(0));
   });
 }

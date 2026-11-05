@@ -129,6 +129,7 @@ export function openSettings(app) {
       port: h('input', { class: 'input', type: 'number', value: c.port || '' }),
       enabled: h('input', { type: 'checkbox', checked: c.enabled !== false }),
       simulate: h('input', { type: 'checkbox', checked: !!c.simulate }),
+      videoUrl: h('input', { class: 'input mono', value: c.videoUrl || '', placeholder: 'rtsp://192.168.1.101:554/…  (from the camera\'s web page)' }),
     };
     f.protocol.addEventListener('change', () => {
       f.port.value = st.protocols.find((p) => p.id === f.protocol.value).defaultPort;
@@ -157,8 +158,38 @@ export function openSettings(app) {
       h('td', {}, f.name), h('td', {}, f.ip), h('td', {}, f.protocol), h('td', {}, f.port),
       h('td', {}, f.enabled), h('td', {}, f.simulate), h('td', {}, detect),
       h('td', {}, h('button', { class: 'btn small ghost', text: '✕', title: 'Remove camera', on: { click: () => { tr.remove(); camFields.delete(f); } } })));
+    const preview = h('img', { class: 'video-test', alt: '', hidden: true });
+    const testVideo = h('button', {
+      class: 'btn small',
+      text: '▶ Test video',
+      title: 'Grab one picture from this address',
+      on: {
+        click: async () => {
+          testVideo.disabled = true;
+          testVideo.textContent = '…';
+          const r = await call('testVideo', { url: f.videoUrl.value.trim() });
+          testVideo.disabled = false;
+          testVideo.textContent = '▶ Test video';
+          if (!r) return;
+          if (!r.ok) {
+            preview.hidden = true;
+            toast(`No picture: ${r.error}`, 'error', 8000);
+            return;
+          }
+          preview.src = r.image;
+          preview.hidden = false;
+          toast(`Video OK (${r.ms} ms to the first picture)`, 'ok');
+        },
+      },
+    });
+    const videoRow = h('tr', { class: 'video-row' },
+      h('td', { class: 'note', text: '↳ Video' }),
+      h('td', { colSpan: 5 }, f.videoUrl),
+      h('td', { colSpan: 2 }, testVideo),
+      h('td', {}, preview));
+    tr.querySelector('button.ghost').addEventListener('click', () => videoRow.remove());
     camFields.add(f);
-    camRows.append(tr);
+    camRows.append(tr, videoRow);
   };
   const camFields = new Set();
   st.cameraSettings.forEach(addRow);
@@ -171,7 +202,7 @@ export function openSettings(app) {
         while (ids.has(`cam${n}`)) n++;
         addRow({ id: `cam${n}`, name: `Cam ${n}`, protocol: 'visca-udp', port: 52381 });
       } } })),
-    h('p', { class: 'note' }, 'Datavideo does not publish which VISCA-over-IP port the PTC-145T firmware uses – press “Detect” to find it. “Sim” replaces the camera with a built-in simulator.'),
+    h('p', { class: 'note' }, 'Datavideo does not publish which VISCA-over-IP port the PTC-145T firmware uses – press “Detect” to find it. Video: copy the RTSP address shown in the camera’s web page (streaming settings), including user:password@ if it asks for a login. “Sim” replaces the camera with a built-in simulator.'),
     st.simulateAll ? h('p', { class: 'note warn', text: 'Test mode is on: every camera is simulated right now, whatever is ticked here.' }) : null);
 
   // ---- API server ----
@@ -240,7 +271,7 @@ export function openSettings(app) {
         kind: 'primary',
         onClick: async () => {
           const cameras = [...camFields].map((f) => ({
-            id: f.id, name: f.name.value, ip: f.ip.value.trim(), protocol: f.protocol.value, port: num(f.port.value), enabled: f.enabled.checked, simulate: f.simulate.checked,
+            id: f.id, name: f.name.value, ip: f.ip.value.trim(), protocol: f.protocol.value, port: num(f.port.value), enabled: f.enabled.checked, simulate: f.simulate.checked, videoUrl: f.videoUrl.value.trim(),
           }));
           const a = await call('updateCameras', { cameras });
           if (!a) return false;

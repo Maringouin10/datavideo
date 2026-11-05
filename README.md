@@ -6,7 +6,10 @@ Multi-camera control panel for **Datavideo PTC-145T** PTZ cameras (VISCA over IP
 - **Smooth-to-Point** – pan, tilt and zoom start together, follow one easing curve and arrive at the same instant, on every camera of the scene.
 - **Stream Deck / Bitfocus Companion** – built-in HTTP + WebSocket server; every scene and every Smooth-to-Point move is one URL.
 - **Update button** – checks a GitHub repository (latest release or the `main` branch), downloads the new version, installs it and restarts.
-- Dark UI, joystick per camera, "save current positions into a scene", simulator for working without cameras.
+- **Live video** from each camera's RTSP stream, right in its card (ffmpeg is bundled with the installers).
+- **Analog on-screen joystick** and zoom rocker per camera: the further you push, the faster it moves.
+- **Test mode**: every camera is simulated, with a drawn studio view that moves like the real shot.
+- Dark UI, "save current positions into a scene", Stream Deck URL list, settings with camera auto-detect.
 
 ![Scene recall in progress: all three cameras heading to their targets](docs/screenshot.png)
 
@@ -43,14 +46,27 @@ Commands are identical on macOS (Terminal) and Windows (PowerShell or Command Pr
 3. **Edit scenes → 📷 Save positions** on a scene stores where every camera is now. **+ New scene** creates one from the current positions.
 4. Click a scene (or press its number key **1–9**). **Esc** stops every camera.
 
+## Live video (RTSP)
+
+Each camera card shows the camera's picture. In **Settings → Cameras**, paste the camera's **RTSP address** under *Video* and press **▶ Test video**. The address is shown in the camera's web page (streaming / RTSP settings), typically `rtsp://<ip>:554/…`. Add `user:password@` after `rtsp://` if the camera asks for a login.
+
+How it works: Chromium cannot play RTSP, so the app runs **ffmpeg** in the background, one per camera, turning the stream into ~15 images per second (latency typically 150–400 ms). That's fine for framing, but it doesn't replace a broadcast monitor. A stream that drops reconnects by itself.
+
+- The **.dmg / installers include ffmpeg**. Running from source, install it (`brew install ffmpeg` on macOS) or set `video.ffmpegPath`.
+- If you updated an older installed app with the **Update** button, it has no bundled ffmpeg: install ffmpeg with Homebrew, or install the new `.dmg` once.
+- The bundled ffmpeg comes from the [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) project. It is GPL-licensed; its licence ships next to it (`Resources/ffmpeg/ffmpeg-LICENSE.txt`). If you distribute the app outside your own organisation, check that this suits you.
+- Video settings: `video.fps` (15), `video.width` (960 px), `video.enabled`.
+
 ## Build installers
 
 Installers are built with electron-builder. Build each platform on that platform:
 
 | Platform | Command | Output (in `dist/`) |
 |---|---|---|
-| macOS (Intel + Apple Silicon) | `npm run dist:mac` | `.dmg` and `.zip` |
-| Windows (x64) | `npm run dist:win` | NSIS installer `.exe` and a portable `.exe` |
+| macOS (Intel + Apple Silicon) | `npm run fetch-ffmpeg -- darwin-arm64 darwin-x64` then `npm run dist:mac` | `.dmg` and `.zip` |
+| Windows (x64) | `npm run fetch-ffmpeg -- win32-x64` then `npm run dist:win` | NSIS installer `.exe` and a portable `.exe` |
+
+You don't need to do this for the Mac: every push to `main` builds the `.dmg` on GitHub (*Actions → Build macOS app → Artifacts*), including ffmpeg.
 
 The builds are **not code-signed** (that needs an Apple Developer ID / a Windows code-signing certificate):
 

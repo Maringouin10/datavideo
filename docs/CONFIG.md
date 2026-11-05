@@ -14,6 +14,7 @@ Only write the keys you want to change; everything else uses the defaults below.
 | `viscaAddress` | `1` | VISCA camera address (1 for IP control) |
 | `enabled` | `true` | `false` keeps the camera in the file but ignores it |
 | `simulate` | `false` | Use the built-in simulator instead of a real camera |
+| `videoUrl` | `""` | RTSP address of the camera's video, e.g. `rtsp://192.168.1.101:554/…` |
 | `limits` | `{"pan":[-2448,2448],"tilt":[-432,1296],"zoom":[0,16384]}` | Raw position range; targets are clamped to it |
 | `motion` | – | Per-camera overrides of the global `motion` section |
 
@@ -74,6 +75,15 @@ Only write the keys you want to change; everything else uses the defaults below.
 | `token` | `""` | GitHub token, only needed for private repositories |
 | `apiBase` | `https://api.github.com` | For GitHub Enterprise: `https://<host>/api/v3` |
 
+## `video`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | true | Show live video for cameras that have a `videoUrl` |
+| `ffmpegPath` | `""` | Use this ffmpeg instead of the bundled / Homebrew one |
+| `fps` | 15 | Pictures per second in the preview (1–30) |
+| `width` | 960 | Preview width in pixels |
+
 ## `testMode`
 
 `true` replaces every camera by a simulator (the **🧪 Test mode** button sets it). Nothing is sent to real cameras.
@@ -92,4 +102,5 @@ Only write the keys you want to change; everything else uses the defaults below.
 | `PTZ_USER_DATA` | Folder for settings and downloaded updates (portable setups) |
 | `PTZ_SIMULATE=1` | Same as `--simulate`: every camera is simulated |
 | `PTZ_NO_OVERLAY=1` | Ignore downloaded updates and run the installed code |
+| `PTZ_FFMPEG` | Path of the ffmpeg to use |
 | `GITHUB_TOKEN` | Used when `update.token` is empty |

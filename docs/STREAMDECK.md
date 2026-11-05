@@ -45,7 +45,7 @@ All responses are JSON: `{"ok":true,"result":…}` or `{"ok":false,"error":"…"
 | `GET /api/camera/{cam}/stop` / `…/home` | Per camera. `{cam}` = id, name, or number. |
 | `GET /api/camera/{cam}/preset/{n}` | Recall the camera's own memory preset `n` (0–254). |
 | `GET /api/camera/{cam}/preset/{n}/store` | Store the camera's memory preset `n`. |
-| `GET /api/camera/{cam}/jog?pan=1&tilt=0&zoom=0&speed=0.5&ttl=1000` | Joystick move (−1/0/1 per axis, speed 0–1). |
+| `GET /api/camera/{cam}/jog?pan=1&tilt=0&zoom=0&speed=0.5&ttl=1000` | Joystick move. pan/tilt/zoom are −1…1 (fractions give proportionally slower speeds); speed 0–1 is the maximum. |
 | `GET /api/camera/{cam}/jog/stop` | End the joystick move. |
 | `GET /api/transition?duration=3&easing=easeInOutCubic` | Set the default transition used by scene buttons. |
 | `GET /api/status` | Full state: cameras, positions, scenes, motion. |

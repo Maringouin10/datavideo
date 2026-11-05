@@ -22,12 +22,26 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Run the tests
+        run: npm test
+      - name: Download ffmpeg for both Mac architectures (live RTSP video)
+        run: node tools/fetch-ffmpeg.js darwin-arm64 darwin-x64
       - name: Build .dmg and .zip (Apple Silicon + Intel)
         run: npx electron-builder --mac dmg zip --arm64 --x64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Check the app is signed (ad-hoc) so it opens on Apple Silicon
         run: codesign --verify --deep --verbose=2 "dist/mac-arm64/PTZ Director.app"
+      - name: Check the bundled ffmpeg is the right architecture, signed, and runs
+        run: |
+          for arch in arm64 x64; do
+            f="dist/mac-$arch/PTZ Director.app/Contents/Resources/ffmpeg/ffmpeg"
+            [ "$arch" = x64 ] && f="dist/mac/PTZ Director.app/Contents/Resources/ffmpeg/ffmpeg"
+            file "$f"
+            codesign --verify --verbose=2 "$f"
+          done
+          # the runner is Apple Silicon: actually execute the arm64 copy
+          "dist/mac-arm64/PTZ Director.app/Contents/Resources/ffmpeg/ffmpeg" -hide_banner -version | head -1
       - uses: actions/upload-artifact@v4
         with:
           name: PTZ-Director-macOS

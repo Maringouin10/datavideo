@@ -120,9 +120,13 @@ class Camera extends EventEmitter {
       protocol: c.protocol,
       viscaAddress: c.viscaAddress,
       limits: c.limits,
+      videoUrl: c.videoUrl ? c.videoUrl.replace(/(\/\/[^:/@]+:)[^@/]*@/, '$1•••@') : '',
       unitsPerDegree: { pan: c.motion.panUnitsPerDegree, tilt: c.motion.tiltUnitsPerDegree },
       online: this.online,
-      position: this.position,
+      // simulated heads: read the live physics instead of the last poll, for a fluid preview
+      position: this.config.simulate && this.transport?.camera
+        ? (({ pan, tilt, zoom }) => ({ pan: Math.round(pan), tilt: Math.round(tilt), zoom: Math.round(zoom) }))(this.transport.camera.position)
+        : this.position,
       commanded: this.commanded,
       jogging: this.jogging,
       error: this.error,
@@ -284,6 +288,7 @@ class Camera extends EventEmitter {
     const address = this.config.viscaAddress;
     clearTimeout(this.jogTimer);
     this.jogging = false;
+    this.lastJogKey = null;
     this.send(V.panTiltStop(address), 'stop');
     this.send(V.zoomVariable({ address, direction: 0 }), 'zoom stop');
     this.commanded = null;
@@ -294,27 +299,38 @@ class Camera extends EventEmitter {
    * Joystick-style movement with a dead-man switch: if no new jog command arrives within
    * `ttlMs` the camera is stopped automatically (a lost "button released" event must never
    * leave a camera running into its end stop).
+   *
+   * pan/tilt/zoom are ANALOG values in -1..+1 (a direction button simply sends ±1): how far
+   * the stick is pushed sets the speed of that axis, so a shallow diagonal really is shallow.
+   * speed (0..1) is the overall maximum.
    * @param {{pan?:number,tilt?:number,zoom?:number,speed?:number,ttlMs?:number}} p
-   *   pan/tilt/zoom are -1, 0 or +1; speed is 0..1 (fraction of the camera's maximum)
    */
   jog({ pan = 0, tilt = 0, zoom = 0, speed = 0.5, ttlMs = 600 }) {
     const address = this.config.viscaAddress;
     const m = this.config.motion;
-    const f = Math.min(1, Math.max(0.02, speed));
+    const limit = Math.min(1, Math.max(0.02, speed));
+    const axis = (v) => Math.max(-1, Math.min(1, Number(v) || 0));
+    [pan, tilt, zoom] = [axis(pan), axis(tilt), axis(zoom)];
     clearTimeout(this.jogTimer);
     if (!pan && !tilt && !zoom) return this.stopMotion();
+    // VISCA index 1 is the slowest speed; a stick barely out of the centre still moves.
+    const index = (v, max) => Math.max(1, Math.round(Math.abs(v) * limit * max));
+    const pt = {
+      address,
+      panSpeed: index(pan, m.panSpeedIndexMax),
+      tiltSpeed: index(tilt, m.tiltSpeedIndexMax),
+      panDir: Math.sign(pan),
+      tiltDir: Math.sign(tilt),
+    };
+    const z = { address, direction: Math.sign(zoom), speed: zoom ? Math.max(0, Math.round(Math.abs(zoom) * limit * 7)) : 0 };
+    // The dead-man refresh repeats identical commands several times a second: only send changes.
+    const key = JSON.stringify([pt, z]);
+    if (key !== this.lastJogKey || !this.jogging) {
+      this.send(V.panTiltDrive(pt), 'jog');
+      this.send(V.zoomVariable(z), 'jog zoom');
+      this.lastJogKey = key;
+    }
     this.jogging = true;
-    this.send(
-      V.panTiltDrive({
-        address,
-        panSpeed: Math.max(1, Math.round(f * m.panSpeedIndexMax)),
-        tiltSpeed: Math.max(1, Math.round(f * m.tiltSpeedIndexMax)),
-        panDir: Math.sign(pan),
-        tiltDir: Math.sign(tilt),
-      }),
-      'jog',
-    );
-    this.send(V.zoomVariable({ address, direction: Math.sign(zoom), speed: Math.round(f * 7) }), 'jog zoom');
     this.commanded = null;
     this.jogTimer = setTimeout(() => {
       this.log.warn('jog dead-man timeout: stopping');

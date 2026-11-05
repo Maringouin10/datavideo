@@ -300,3 +300,27 @@ test('test mode started with --simulate cannot be switched off from the UI', asy
     await ctl.shutdown();
   }
 });
+
+test('analog joystick: deflection sets per-axis speed; repeats are not re-sent', async () => {
+  const { ctl } = await makeController(shipped);
+  try {
+    const cam = ctl.cameras.get('cam1');
+    const sent = [];
+    const orig = cam.send.bind(cam);
+    cam.send = (m, tag) => (tag.startsWith('jog') && sent.push(Buffer.from(m)), orig(m, tag));
+    ctl.dispatch('jog', { camera: 'cam1', pan: 1, tilt: -0.25, speed: 1, ttlMs: 2000 });
+    const pt = sent[0];
+    assert.equal(pt[4], 24, 'full pan deflection -> top pan speed');
+    assert.equal(pt[5], 5, 'quarter tilt deflection -> quarter of 20');
+    assert.deepEqual([pt[6], pt[7]], [0x02, 0x02], 'right + down');
+    ctl.dispatch('jog', { camera: 'cam1', pan: 1, tilt: -0.25, speed: 1, ttlMs: 2000 });
+    assert.equal(sent.length, 2, 'identical refresh: nothing new sent (pan/tilt + zoom from the first call only)');
+    ctl.dispatch('jog', { camera: 'cam1', pan: 0.05, speed: 0.5, ttlMs: 2000 });
+    assert.equal(sent[2][4], 1, 'barely out of the centre still moves at the slowest index');
+    ctl.dispatch('jog', { camera: 'cam1', zoom: 0.5, speed: 1, ttlMs: 2000 });
+    assert.equal(sent.at(-1)[4], 0x24, 'half zoom deflection -> tele speed 4 of 7');
+    ctl.dispatch('stop', { camera: 'cam1' });
+  } finally {
+    await ctl.shutdown();
+  }
+});
