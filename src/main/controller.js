@@ -176,6 +176,12 @@ class Controller extends EventEmitter {
     return rest;
   }
 
+  /** Password typed in the dialog, or the saved one when the dialog still shows the mask. */
+  _password(p) {
+    if (p.password !== '••••••') return String(p.password || '');
+    return this.config.cameras.find((c) => c.id === p.camera)?.videoPassword || '';
+  }
+
   _saveScenes(mutator) {
     this.store.update((raw) => {
       raw.scenes = Array.isArray(raw.scenes) ? raw.scenes : [];
@@ -223,7 +229,7 @@ class Controller extends EventEmitter {
       easings: listEasings(),
       protocols: Object.entries(PROTOCOLS).map(([id, p]) => ({ id, label: p.label, defaultPort: p.defaultPort })),
       // What config.json says (not the runtime --simulate override) – the Settings dialog edits this.
-      cameraSettings: this.config.cameras.map((c) => ({ id: c.id, name: c.name, ip: c.ip, protocol: c.protocol, port: c.port, enabled: c.enabled, simulate: c.simulate, videoUrl: c.videoUrl })),
+      cameraSettings: this.config.cameras.map((c) => ({ id: c.id, name: c.name, ip: c.ip, protocol: c.protocol, port: c.port, enabled: c.enabled, simulate: c.simulate, videoUrl: c.videoUrl, videoUser: c.videoUser, videoPassword: c.videoPassword ? '••••••' : '' })),
       settings: {
         server: { ...this.config.server, token: this.config.server.token ? '••••••' : '' },
         update: { ...this.config.update, token: this.config.update.token ? '••••••' : '' },
@@ -444,6 +450,9 @@ const ACTIONS = {
         if (c.enabled !== undefined) next.enabled = c.enabled !== false;
         if (c.simulate !== undefined) next.simulate = c.simulate === true;
         if (c.videoUrl !== undefined) next.videoUrl = String(c.videoUrl || '').trim();
+        if (c.videoUser !== undefined) next.videoUser = String(c.videoUser || '').trim();
+        // the dialog shows a masked password: only overwrite it when the user typed a new one
+        if (c.videoPassword !== undefined && c.videoPassword !== '••••••') next.videoPassword = String(c.videoPassword);
         return next;
       });
     });
@@ -511,10 +520,18 @@ const ACTIONS = {
     if (!this.hooks.revertUpdate) throw new ActionError('updates are not available here', 501);
     return this.hooks.revertUpdate();
   },
+  /** Grab one picture. {url, user, password, camera?}: a masked password means "the saved one". */
   testVideo(p) {
     if (!this.hooks.testVideo) throw new ActionError('not available here', 501);
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(String(p.url || ''))) throw new ActionError('enter a stream URL such as rtsp://192.168.1.101:554/...');
-    return this.hooks.testVideo(p);
+    return this.hooks.testVideo({ url: p.url, user: p.user, password: this._password(p) });
+  },
+
+  /** Try the usual RTSP paths on a camera IP with the given login. */
+  findVideoPath(p) {
+    if (!this.hooks.findVideoPath) throw new ActionError('not available here', 501);
+    if (!String(p.ip || '').trim()) throw new ActionError('enter the camera IP address first');
+    return this.hooks.findVideoPath({ ip: String(p.ip).trim(), port: Number(p.port) || 554, user: p.user, password: this._password(p) });
   },
   openConfigFolder() {
     if (!this.hooks.openConfigFolder) throw new ActionError('not available here', 501);

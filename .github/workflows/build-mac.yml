@@ -5,9 +5,14 @@ name: Build macOS app
 
 on:
   push:
-    branches: [main, 'claude/**']
+    branches: [main]   # macOS runner minutes are expensive: build main only (and tags / by hand)
     tags: ['v*']
   workflow_dispatch:
+
+# a newer push to main makes an older, still-waiting build pointless
+concurrency:
+  group: build-mac-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -15,6 +20,7 @@ permissions:
 jobs:
   mac:
     runs-on: macos-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

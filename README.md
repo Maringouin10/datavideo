@@ -48,7 +48,7 @@ Commands are identical on macOS (Terminal) and Windows (PowerShell or Command Pr
 
 ## Live video (RTSP)
 
-Each camera card shows the camera's picture. In **Settings → Cameras**, paste the camera's **RTSP address** under *Video* and press **▶ Test video**. The address is shown in the camera's web page (streaming / RTSP settings), typically `rtsp://<ip>:554/…`. Add `user:password@` after `rtsp://` if the camera asks for a login.
+Each camera card shows the camera's picture. In **Settings → Cameras**, paste the camera's **RTSP address** under *Video* and press **▶ Test video**. The address is shown in the camera's web page (streaming / RTSP settings), typically `rtsp://<ip>:554/…`. If the camera asks for a login, type it in the **User** / **Password** fields next to the address (Datavideo cameras often ship with `admin` / `admin`). Don't know the address? Enter the login and press **🔎 Find path**: the app tries the usual RTSP paths and fills in the one that gives a picture. Errors are explained ("wrong username or password", "no stream at this path", …).
 
 How it works: Chromium cannot play RTSP, so the app runs **ffmpeg** in the background, one per camera, turning the stream into ~15 images per second (latency typically 150–400 ms). That's fine for framing, but it doesn't replace a broadcast monitor. A stream that drops reconnects by itself.
 

@@ -324,3 +324,23 @@ test('analog joystick: deflection sets per-axis speed; repeats are not re-sent',
     await ctl.shutdown();
   }
 });
+
+test('video password: masked in state, kept on save unless retyped', async () => {
+  const cfg = JSON.parse(JSON.stringify(shipped));
+  cfg.cameras[0].videoUrl = 'rtsp://10.0.0.5:554/live/av0';
+  cfg.cameras[0].videoUser = 'admin';
+  cfg.cameras[0].videoPassword = 'admin';
+  const { ctl, file } = await makeController(cfg);
+  try {
+    const row = ctl.getState().cameraSettings[0];
+    assert.equal(row.videoPassword, '••••••');
+    assert.equal(ctl.getState().cameras[0].videoUrl, 'rtsp://10.0.0.5:554/live/av0');
+    ctl.dispatch('updateCameras', { cameras: ctl.getState().cameraSettings });
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).cameras[0].videoPassword, 'admin', 'mask did not overwrite it');
+    ctl.dispatch('updateCameras', { cameras: [{ ...row, videoPassword: 'new' }, ...ctl.getState().cameraSettings.slice(1)] });
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).cameras[0].videoPassword, 'new');
+    assert.equal(ctl._password({ password: '••••••', camera: 'cam1' }), 'new', 'Test/Find path use the saved one');
+  } finally {
+    await ctl.shutdown();
+  }
+});

@@ -129,7 +129,9 @@ export function openSettings(app) {
       port: h('input', { class: 'input', type: 'number', value: c.port || '' }),
       enabled: h('input', { type: 'checkbox', checked: c.enabled !== false }),
       simulate: h('input', { type: 'checkbox', checked: !!c.simulate }),
-      videoUrl: h('input', { class: 'input mono', value: c.videoUrl || '', placeholder: 'rtsp://192.168.1.101:554/…  (from the camera\'s web page)' }),
+      videoUrl: h('input', { class: 'input mono', value: c.videoUrl || '', placeholder: 'rtsp://192.168.1.101:554/…  (or press “Find path”)' }),
+      videoUser: h('input', { class: 'input', value: c.videoUser || '', placeholder: 'user', autocomplete: 'off', 'aria-label': 'Video user name' }),
+      videoPassword: h('input', { class: 'input', type: 'password', value: c.videoPassword || '', placeholder: 'password', autocomplete: 'new-password', 'aria-label': 'Video password' }),
     };
     f.protocol.addEventListener('change', () => {
       f.port.value = st.protocols.find((p) => p.id === f.protocol.value).defaultPort;
@@ -159,33 +161,59 @@ export function openSettings(app) {
       h('td', {}, f.enabled), h('td', {}, f.simulate), h('td', {}, detect),
       h('td', {}, h('button', { class: 'btn small ghost', text: '✕', title: 'Remove camera', on: { click: () => { tr.remove(); camFields.delete(f); } } })));
     const preview = h('img', { class: 'video-test', alt: '', hidden: true });
+    const login = () => ({ user: f.videoUser.value.trim(), password: f.videoPassword.value, camera: f.id });
+    const busy = (btn, on, label) => {
+      btn.disabled = on;
+      btn.textContent = on ? '…' : label;
+    };
+    const showPicture = (r) => {
+      preview.src = r.image;
+      preview.hidden = false;
+    };
     const testVideo = h('button', {
       class: 'btn small',
-      text: '▶ Test video',
-      title: 'Grab one picture from this address',
+      text: '▶ Test',
+      title: 'Grab one picture from this address with this login',
       on: {
         click: async () => {
-          testVideo.disabled = true;
-          testVideo.textContent = '…';
-          const r = await call('testVideo', { url: f.videoUrl.value.trim() });
-          testVideo.disabled = false;
-          testVideo.textContent = '▶ Test video';
-          if (!r) return;
+          if (!f.videoUrl.value.trim()) return toast('Enter the RTSP address, or press “Find path”', 'warn');
+          busy(testVideo, true, '▶ Test');
+          const r = await call('testVideo', { url: f.videoUrl.value.trim(), ...login() });
+          busy(testVideo, false, '▶ Test');
+          if (!r) return undefined;
           if (!r.ok) {
             preview.hidden = true;
-            toast(`No picture: ${r.error}`, 'error', 8000);
-            return;
+            return toast(`No picture: ${r.error}`, 'error', 9000);
           }
-          preview.src = r.image;
-          preview.hidden = false;
-          toast(`Video OK (${r.ms} ms to the first picture)`, 'ok');
+          showPicture(r);
+          return toast(`Video OK (${r.ms} ms to the first picture)`, 'ok');
+        },
+      },
+    });
+    const findPath = h('button', {
+      class: 'btn small',
+      text: '🔎 Find path',
+      title: 'Try the usual RTSP addresses on this camera IP with this login',
+      on: {
+        click: async () => {
+          if (!f.ip.value.trim()) return toast('Enter the camera IP first', 'warn');
+          busy(findPath, true, '🔎 Find path');
+          toast('Trying the usual RTSP paths… (up to a minute)', 'info', 5000);
+          const r = await call('findVideoPath', { ip: f.ip.value.trim(), ...login() });
+          busy(findPath, false, '🔎 Find path');
+          if (!r) return undefined;
+          if (!r.ok) return toast(r.error, 'error', 10000);
+          f.videoUrl.value = r.url;
+          showPicture(r);
+          return toast(`Found: ${r.url} – press Save to keep it`, 'ok', 8000);
         },
       },
     });
     const videoRow = h('tr', { class: 'video-row' },
       h('td', { class: 'note', text: '↳ Video' }),
-      h('td', { colSpan: 5 }, f.videoUrl),
-      h('td', { colSpan: 2 }, testVideo),
+      h('td', { colSpan: 3 }, f.videoUrl),
+      h('td', {}, h('div', { class: 'login' }, f.videoUser, f.videoPassword)),
+      h('td', { colSpan: 2 }, h('div', { class: 'row', style: { display: 'flex', gap: '6px' } }, testVideo, findPath)),
       h('td', {}, preview));
     tr.querySelector('button.ghost').addEventListener('click', () => videoRow.remove());
     camFields.add(f);
@@ -271,7 +299,7 @@ export function openSettings(app) {
         kind: 'primary',
         onClick: async () => {
           const cameras = [...camFields].map((f) => ({
-            id: f.id, name: f.name.value, ip: f.ip.value.trim(), protocol: f.protocol.value, port: num(f.port.value), enabled: f.enabled.checked, simulate: f.simulate.checked, videoUrl: f.videoUrl.value.trim(),
+            id: f.id, name: f.name.value, ip: f.ip.value.trim(), protocol: f.protocol.value, port: num(f.port.value), enabled: f.enabled.checked, simulate: f.simulate.checked, videoUrl: f.videoUrl.value.trim(), videoUser: f.videoUser.value.trim(), videoPassword: f.videoPassword.value,
           }));
           const a = await call('updateCameras', { cameras });
           if (!a) return false;

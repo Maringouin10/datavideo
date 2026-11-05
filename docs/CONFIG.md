@@ -15,6 +15,7 @@ Only write the keys you want to change; everything else uses the defaults below.
 | `enabled` | `true` | `false` keeps the camera in the file but ignores it |
 | `simulate` | `false` | Use the built-in simulator instead of a real camera |
 | `videoUrl` | `""` | RTSP address of the camera's video, e.g. `rtsp://192.168.1.101:554/…` |
+| `videoUser`, `videoPassword` | `""` | Login for the video stream (inserted into the address automatically) |
 | `limits` | `{"pan":[-2448,2448],"tilt":[-432,1296],"zoom":[0,16384]}` | Raw position range; targets are clamped to it |
 | `motion` | – | Per-camera overrides of the global `motion` section |
 

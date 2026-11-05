@@ -193,6 +193,8 @@ function normalizeConfig(raw) {
       pollIntervalMs: cfg.polling.intervalMs,
       // e.g. rtsp://192.168.1.101:554/... – copy it from the camera's web page
       videoUrl: typeof merged.videoUrl === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(merged.videoUrl.trim()) ? merged.videoUrl.trim() : '',
+      videoUser: String(merged.videoUser || ''),
+      videoPassword: String(merged.videoPassword || ''),
     });
   });
 

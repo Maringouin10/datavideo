@@ -50,6 +50,39 @@ class JpegSplitter {
   }
 }
 
+/**
+ * The address actually given to ffmpeg: the camera's video URL with its login inserted
+ * (rtsp://user:password@host/...). Special characters are percent-encoded – an "@" or ":" in a
+ * password would otherwise break the address. A login already written in the URL is kept.
+ */
+function buildVideoUrl({ videoUrl = '', videoUser = '', videoPassword = '' } = {}) {
+  const url = String(videoUrl).trim();
+  if (!url || !videoUser) return url;
+  const m = /^([a-z][a-z0-9+.-]*:\/\/)([^/]*)(.*)$/i.exec(url);
+  if (!m || m[2].includes('@')) return url;
+  return `${m[1]}${encodeURIComponent(videoUser)}:${encodeURIComponent(videoPassword)}@${m[2]}${m[3]}`;
+}
+
+/** Turn ffmpeg's terse errors into something an operator can act on. */
+function explainError(text) {
+  const t = String(text);
+  if (/401|unauthori[sz]ed/i.test(t)) return 'wrong username or password (the camera answered 401 Unauthorized)';
+  if (/404|not found/i.test(t)) return 'the camera has no stream at this path (404) – try “Find path”';
+  if (/connection refused/i.test(t)) return 'the camera refuses RTSP on this port – check the port (usually 554) and that RTSP is enabled';
+  if (/timed? ?out|no route|unreachable|host is down/i.test(t)) return 'camera not reachable on the network – check the IP address';
+  if (/invalid data found|could not find codec|unsupported/i.test(t)) return `the stream could not be decoded (${t.slice(0, 120)})`;
+  return t;
+}
+
+/**
+ * Usual RTSP paths of PTZ cameras. Datavideo does not publish the PTC-145T one, so "Find path"
+ * tries these; the camera's web page remains the authoritative source.
+ */
+const COMMON_RTSP_PATHS = Object.freeze([
+  '/live/av0', '/1', '/stream1', '/live', '/h264', '/live/main', '/11', '/ch01', '/live/ch00_0',
+  '/media/video1', '/live/av1', '/2', '/stream0', '/video1', '/av0_0',
+]);
+
 /** Hide the password in rtsp://user:pass@host/... for logs and the UI. */
 function maskUrl(url) {
   return String(url).replace(/(\/\/[^:/@]+:)[^@/]*@/, '$1•••@');
@@ -157,7 +190,7 @@ class Stream {
       this.proc = null;
       if (this.stopped) return;
       const last = stderr.trim().split('\n').pop() || `ffmpeg exited (${code})`;
-      this._failed(last.replace(this.url, maskUrl(this.url)));
+      this._failed(explainError(last.replace(this.url, maskUrl(this.url))));
     });
     return undefined;
   }
@@ -269,8 +302,33 @@ class VideoManager extends EventEmitter {
       });
       proc.stderr.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
       proc.on('error', (e) => finish({ ok: false, error: e.message }));
-      proc.on('close', () => finish({ ok: false, error: (stderr.trim().split('\n').pop() || 'ffmpeg exited').replace(url, maskUrl(url)) }));
+      proc.on('close', () => finish({ ok: false, error: explainError((stderr.trim().split('\n').pop() || 'ffmpeg exited').replace(url, maskUrl(url))) }));
     });
+  }
+
+  /**
+   * "Find path": try the usual RTSP paths on a camera, two at a time (cameras accept few
+   * simultaneous RTSP sessions), and return the first that delivers a picture.
+   * A 401 on every path means the login is wrong, so the search stops early.
+   */
+  async findPath({ ip, port = 554, user = '', password = '', paths = COMMON_RTSP_PATHS, timeoutMs = 6000 }) {
+    if (!this.ffmpeg) return { ok: false, error: 'ffmpeg not found' };
+    const tried = [];
+    for (let i = 0; i < paths.length; i += 2) {
+      const batch = paths.slice(i, i + 2);
+      const results = await Promise.all(batch.map(async (p) => {
+        const url = `rtsp://${ip}:${port}${p}`;
+        const r = await this.snapshot(buildVideoUrl({ videoUrl: url, videoUser: user, videoPassword: password }), timeoutMs);
+        return { path: p, url, ...r };
+      }));
+      tried.push(...results.map((r) => ({ path: r.path, ok: r.ok, error: r.error })));
+      const hit = results.find((r) => r.ok);
+      if (hit) return { ok: true, url: hit.url, jpeg: hit.jpeg, tried };
+      if (results.every((r) => /401/.test(r.error || ''))) {
+        return { ok: false, error: 'wrong username or password (the camera answered 401 Unauthorized)', tried };
+      }
+    }
+    return { ok: false, error: 'no usual path answered – copy the RTSP address from the camera\'s web page', tried };
   }
 
   stop() {
@@ -280,4 +338,4 @@ class VideoManager extends EventEmitter {
   }
 }
 
-module.exports = { VideoManager, JpegSplitter, findFfmpeg, ffmpegArgs, maskUrl };
+module.exports = { VideoManager, JpegSplitter, findFfmpeg, ffmpegArgs, maskUrl, buildVideoUrl, explainError, COMMON_RTSP_PATHS };

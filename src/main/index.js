@@ -20,7 +20,7 @@ const { Controller } = require('./controller');
 const { ApiServer } = require('./api/http-server');
 const { endpointCatalog } = require('./api/routes');
 const { Updater } = require('./updater/updater');
-const { VideoManager, findFfmpeg } = require('./video/video');
+const { VideoManager, findFfmpeg, buildVideoUrl } = require('./video/video');
 
 /**
  * @param {{appRoot:string, bundledRoot:string, userDataDir:string, overlay:object|null,
@@ -94,9 +94,13 @@ function start(ctx) {
     hooks: {
       serverStatus: () => api?.status() || null,
       videoStatus: () => video.status(),
-      testVideo: async ({ url }) => {
-        const r = await video.snapshot(String(url || '').trim());
+      testVideo: async ({ url, user, password }) => {
+        const r = await video.snapshot(buildVideoUrl({ videoUrl: url, videoUser: user, videoPassword: password }));
         return r.ok ? { ok: true, ms: r.ms, image: `data:image/jpeg;base64,${r.jpeg.toString('base64')}` } : r;
+      },
+      findVideoPath: async (q) => {
+        const r = await video.findPath(q);
+        return r.ok ? { ok: true, url: r.url, tried: r.tried, image: `data:image/jpeg;base64,${r.jpeg.toString('base64')}` } : r;
       },
       updateStatus: () => updater.status(),
       checkUpdate: () => updater.check(),
@@ -116,7 +120,7 @@ function start(ctx) {
   const syncVideo = () =>
     video.sync(store.config.cameras.map((c) => ({
       id: c.id,
-      url: c.videoUrl,
+      url: buildVideoUrl(c),
       active: store.config.video.enabled && c.enabled && !controller.simulateAll,
     })));
   store.on('change', syncVideo);

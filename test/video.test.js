@@ -99,7 +99,7 @@ test('a stream that cannot connect reports the error and keeps retrying', async 
     await sleep(1500);
     const st = vm.status().streams.cam1;
     assert.equal(st.state, 'error');
-    assert.match(st.error, /Connection refused/);
+    assert.match(st.error, /refuses RTSP on this port/, 'raw ffmpeg error translated for the operator');
   } finally {
     vm.stop();
   }
@@ -141,4 +141,58 @@ test('without ffmpeg nothing is started and status says so', () => {
   vm.sync([{ id: 'a', url: 'rtsp://x/1', active: true }]);
   assert.deepEqual(vm.status(), { ffmpeg: null, available: false, streams: {} });
   vm.stop();
+});
+
+// ---------------------------------------------------------------------------------------------
+// Login (user / password) and "Find path"
+// ---------------------------------------------------------------------------------------------
+
+const { buildVideoUrl, explainError } = require('../src/main/video/video');
+
+test('buildVideoUrl inserts the login, percent-encoding special characters', () => {
+  assert.equal(buildVideoUrl({ videoUrl: 'rtsp://10.0.0.5:554/live/av0', videoUser: 'admin', videoPassword: 'admin' }), 'rtsp://admin:admin@10.0.0.5:554/live/av0');
+  assert.equal(buildVideoUrl({ videoUrl: 'rtsp://10.0.0.5/x', videoUser: 'ad min', videoPassword: 'p@ss:w/rd' }), 'rtsp://ad%20min:p%40ss%3Aw%2Frd@10.0.0.5/x');
+  assert.equal(buildVideoUrl({ videoUrl: 'rtsp://me:pw@10.0.0.5/x', videoUser: 'admin', videoPassword: 'admin' }), 'rtsp://me:pw@10.0.0.5/x', 'a login in the URL wins');
+  assert.equal(buildVideoUrl({ videoUrl: 'rtsp://10.0.0.5/x' }), 'rtsp://10.0.0.5/x', 'no user: unchanged');
+  assert.equal(buildVideoUrl({}), '');
+});
+
+test('ffmpeg errors are explained in operator terms', () => {
+  assert.match(explainError('method DESCRIBE failed: 401 Unauthorized'), /wrong username or password/);
+  assert.match(explainError('method DESCRIBE failed: 404 Not Found'), /no stream at this path/);
+  assert.match(explainError('Connection refused'), /refuses RTSP/);
+  assert.match(explainError('Connection timed out'), /not reachable/);
+});
+
+/** Fake ffmpeg behaving like a camera that needs admin/admin and only serves /live/av0. */
+function fakeCameraFfmpeg() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ff-'));
+  const script = path.join(dir, 'ffmpeg');
+  fs.writeFileSync(script, `#!${process.execPath}
+const url = process.argv[process.argv.indexOf('-i') + 1];
+const m = /^rtsp:\\/\\/(?:([^:@]*):([^@]*)@)?[^/]+(\\/.*)$/.exec(url);
+const user = m && m[1] && decodeURIComponent(m[1]), pass = m && m[2] && decodeURIComponent(m[2]);
+if (user !== 'admin' || pass !== 'admin') { process.stderr.write('[rtsp] method DESCRIBE failed: 401 Unauthorized\\n'); process.exit(1); }
+if (m[3] !== '/live/av0') { process.stderr.write('[rtsp] method DESCRIBE failed: 404 Not Found\\n'); process.exit(1); }
+process.stdout.write(Buffer.concat([Buffer.from([0xff,0xd8]), Buffer.alloc(64, 1), Buffer.from([0xff,0xd9])]));
+setTimeout(() => {}, 5000);
+`, { mode: 0o755 });
+  return script;
+}
+
+test('Find path: with admin/admin it finds the stream; a wrong login is reported as such', async () => {
+  const vm = new VideoManager({ logger: logger(), ffmpeg: fakeCameraFfmpeg() });
+  try {
+    const ok = await vm.findPath({ ip: '10.0.0.5', user: 'admin', password: 'admin', timeoutMs: 3000 });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.url, 'rtsp://10.0.0.5:554/live/av0', 'the saved address carries no password');
+    const bad = await vm.findPath({ ip: '10.0.0.5', user: 'admin', password: 'nope', timeoutMs: 3000 });
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /wrong username or password/);
+    assert.equal(bad.tried.length, 2, 'stops after the first batch when every answer is 401');
+    const shot = await vm.snapshot('rtsp://admin:admin@10.0.0.5:554/other', 3000);
+    assert.match(shot.error, /no stream at this path/);
+  } finally {
+    vm.stop();
+  }
 });
