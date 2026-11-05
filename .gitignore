@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+coverage/
+*.log
+.DS_Store
+Thumbs.db
+# local scratch / editor files
+.vscode/
+.idea/
+*.swp

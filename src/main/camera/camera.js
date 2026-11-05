@@ -1,0 +1,342 @@
+'use strict';
+
+/**
+ * One physical (or simulated) PTZ camera.
+ *
+ * Responsibilities
+ *   - own the transport (UDP/TCP/simulation) and decode what comes back
+ *   - poll the position a few times a second -> `position`, `online`
+ *   - offer small, intention-revealing commands (moveAbsolute, jog, stopMotion, home, presets)
+ *   - answer one-off position inquiries for the motion engine
+ *
+ * The motion engine decides WHEN and WHERE to move; this class only knows HOW to talk VISCA.
+ */
+
+const { EventEmitter } = require('node:events');
+const V = require('../visca/commands');
+const { createNetworkTransport } = require('../visca/transport');
+const { SimTransport } = require('../sim/sim-transport');
+const { VirtualCamera } = require('../sim/virtual-camera');
+const { createSpeedModel } = require('../motion/speed-model');
+const { silent } = require('../logger');
+
+class Camera extends EventEmitter {
+  /**
+   * @param {object} config  one normalised entry of config.cameras (see config.js)
+   * @param {{logger?:import('../logger').Logger, transportFactory?:Function}} [deps]
+   */
+  constructor(config, { logger = silent, transportFactory } = {}) {
+    super();
+    this.config = config;
+    this.id = config.id;
+    this.log = logger.scope(config.id);
+    this.transportFactory = transportFactory || ((cfg) => this._defaultTransport(cfg));
+
+    this.transport = null;
+    this.started = false;
+    this.online = false;
+    this.position = null; // last position REPORTED by the camera {pan,tilt,zoom}
+    this.positionAt = 0; // performance.now() of that report
+    this.commanded = null; // last absolute target we SENT
+    this.lastSeen = 0;
+    this.error = null;
+    this.misses = 0;
+    this.jogTimer = null;
+    this.jogging = false;
+    this.waiters = new Set();
+    this._reported = {}; // latest value of every axis the camera has reported
+    this.lastWarn = new Map(); // key -> timestamp, to throttle repeating warnings
+    this.stats = { sent: 0, received: 0, errors: 0 };
+
+    const m = config.motion;
+    const toUnits = (table, perDeg) => (Array.isArray(table) ? table.map((d) => d * perDeg) : null);
+    this.speed = {
+      pan: createSpeedModel({
+        maxIndex: m.panSpeedIndexMax,
+        maxUnitsPerSec: m.panMaxDegPerSec * m.panUnitsPerDegree,
+        exponent: m.speedExponent,
+        tableUnitsPerSec: toUnits(m.panSpeedTableDegPerSec, m.panUnitsPerDegree),
+      }),
+      tilt: createSpeedModel({
+        maxIndex: m.tiltSpeedIndexMax,
+        maxUnitsPerSec: m.tiltMaxDegPerSec * m.tiltUnitsPerDegree,
+        exponent: m.speedExponent,
+        tableUnitsPerSec: toUnits(m.tiltSpeedTableDegPerSec, m.tiltUnitsPerDegree),
+      }),
+    };
+    /** Zoom has no speed index in VISCA direct mode, so only a physical limit is needed. */
+    this.zoomMaxUnitsPerSec = m.zoomMaxUnitsPerSec;
+  }
+
+  _defaultTransport(cfg) {
+    if (cfg.simulate) return new SimTransport({ camera: new VirtualCamera({ limits: cfg.limits }) });
+    return createNetworkTransport(cfg);
+  }
+
+  // ----- lifecycle ----------------------------------------------------------------------------
+
+  async start() {
+    if (this.started) return;
+    this.started = true;
+    this.transport = this.transportFactory(this.config);
+    this.transport.on('message', (msg) => this._onMessage(msg));
+    this.transport.on('error', (err) => this._onTransportError(err));
+    this.transport.on('close', () => this._setOnline(false, 'connection closed'));
+    this.transport.on('open', () => this.log.info(`transport open (${this.describe()})`));
+    try {
+      await this.transport.open();
+    } catch (err) {
+      this._onTransportError(err);
+    }
+    this._poll();
+  }
+
+  stop() {
+    this.started = false;
+    clearTimeout(this.pollTimer);
+    clearTimeout(this.jogTimer);
+    for (const w of this.waiters) w.reject(new Error('camera stopped'));
+    this.waiters.clear();
+    this.transport?.close();
+    this.transport = null;
+    this._setOnline(false, 'stopped');
+  }
+
+  describe() {
+    const c = this.config;
+    return c.simulate ? 'simulated' : `${c.protocol} ${c.ip}:${c.port}`;
+  }
+
+  /** Plain-object view for the UI / API. */
+  snapshot() {
+    const c = this.config;
+    return {
+      id: this.id,
+      name: c.name,
+      enabled: c.enabled,
+      simulate: !!c.simulate,
+      ip: c.ip,
+      port: c.port,
+      protocol: c.protocol,
+      viscaAddress: c.viscaAddress,
+      limits: c.limits,
+      unitsPerDegree: { pan: c.motion.panUnitsPerDegree, tilt: c.motion.tiltUnitsPerDegree },
+      online: this.online,
+      position: this.position,
+      commanded: this.commanded,
+      jogging: this.jogging,
+      error: this.error,
+    };
+  }
+
+  // ----- polling / state ----------------------------------------------------------------------
+
+  _poll() {
+    if (!this.started) return;
+    const interval = this.config.pollIntervalMs;
+    this.inquirePosition(Math.min(600, interval * 2 + 100))
+      .then(() => {
+        this.misses = 0;
+      })
+      .catch(() => {
+        this.misses++;
+        if (this.misses >= 3) this._setOnline(false, 'no reply to position inquiry');
+      })
+      .finally(() => {
+        if (this.started) this.pollTimer = setTimeout(() => this._poll(), interval);
+      });
+  }
+
+  _setOnline(online, reason) {
+    if (this.online === online) return;
+    this.online = online;
+    if (online) {
+      this.error = null;
+      this.log.info('online');
+    } else {
+      if (reason) this.error = reason;
+      this.log.warn(`offline (${reason || 'unknown'})`);
+    }
+    this.emit('change');
+  }
+
+  _onTransportError(err) {
+    this.error = err.message;
+    this.warnOnce('transport', `transport error: ${err.message}`);
+  }
+
+  /** Log a warning at most once every few seconds per key (avoids flooding at 20 commands/s). */
+  warnOnce(key, text, everyMs = 5000) {
+    const now = Date.now();
+    if (now - (this.lastWarn.get(key) || 0) < everyMs) return;
+    this.lastWarn.set(key, now);
+    this.log.warn(text);
+  }
+
+  _onMessage(msg) {
+    this.stats.received++;
+    this.lastSeen = Date.now();
+    this.log.debug(`<- ${V.toHex(msg)}`);
+    const r = V.parseReply(msg);
+    switch (r.kind) {
+      case 'panTilt':
+        this._onPosition({ pan: r.pan, tilt: r.tilt }, 'panTilt');
+        break;
+      case 'zoom':
+        this._onPosition({ zoom: r.zoom }, 'zoom');
+        break;
+      case 'error':
+        this.stats.errors++;
+        // "command canceled" is normal: a newer move replaced the one that was running.
+        if (r.code === 0x04) break;
+        if (r.code === 0x03) this.warnOnce('full', 'camera command buffer full – lower smooth.tickHz if this repeats');
+        else this.warnOnce(`err${r.code}`, `camera reported: ${r.name}`);
+        break;
+      default:
+        break; // ACK / completion need no action
+    }
+  }
+
+  /**
+   * An inquiry answer arrived: publish it and hand it to anybody waiting for a fresh reading.
+   * `position` is only published once all three axes have been reported at least once.
+   */
+  _onPosition(fields, kind) {
+    this._reported = { ...this._reported, ...fields };
+    const { pan, tilt, zoom } = this._reported;
+    if (pan !== undefined && tilt !== undefined && zoom !== undefined) {
+      this.position = { pan, tilt, zoom };
+      this.positionAt = performance.now(); // when it was measured (used for closed-loop tracking)
+    }
+    for (const w of [...this.waiters]) {
+      w.got[kind] = fields;
+      if (w.got.panTilt && w.got.zoom) {
+        this.waiters.delete(w);
+        clearTimeout(w.timer);
+        w.resolve({ ...w.got.panTilt, ...w.got.zoom });
+      }
+    }
+    this._setOnline(true);
+    this.emit('change');
+  }
+
+  /**
+   * Ask the camera where it is right now (fresh reading, not the cached one).
+   * @returns {Promise<{pan:number,tilt:number,zoom:number}>} rejects after timeoutMs
+   */
+  inquirePosition(timeoutMs = 400) {
+    return new Promise((resolve, reject) => {
+      const waiter = { got: {}, resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => {
+        this.waiters.delete(waiter);
+        reject(new Error(`${this.id}: no position reply within ${timeoutMs} ms`));
+      }, timeoutMs);
+      this.waiters.add(waiter);
+      const address = this.config.viscaAddress;
+      const sent = this.send(V.inquirePanTilt(address), 'inquire') && this.send(V.inquireZoom(address), 'inquire');
+      if (!sent) {
+        clearTimeout(waiter.timer);
+        this.waiters.delete(waiter);
+        reject(new Error(`${this.id}: not connected`));
+      }
+    });
+  }
+
+  // ----- sending ------------------------------------------------------------------------------
+
+  /** Fire-and-forget: returns false if the transport cannot take the message right now. */
+  send(message, tag = 'cmd') {
+    if (!this.transport) return false;
+    const ok = this.transport.send(message);
+    if (ok) {
+      this.stats.sent++;
+      this.log.debug(`-> ${V.toHex(message)} (${tag})`);
+    }
+    return ok;
+  }
+
+  /**
+   * Move to an absolute position. Omitted axes are left alone.
+   * @param {{pan?:number,tilt?:number,zoom?:number,panSpeed?:number,tiltSpeed?:number}} p
+   */
+  moveAbsolute({ pan, tilt, zoom, panSpeed = 1, tiltSpeed = 1 }) {
+    const address = this.config.viscaAddress;
+    const { limits } = this.config;
+    const clamp = (v, [lo, hi]) => Math.min(hi, Math.max(lo, Math.round(v)));
+    const target = { ...(this.commanded || this.position || {}) };
+    if (pan !== undefined || tilt !== undefined) {
+      const p = pan !== undefined ? clamp(pan, limits.pan) : this.commanded?.pan ?? this.position?.pan ?? 0;
+      const t = tilt !== undefined ? clamp(tilt, limits.tilt) : this.commanded?.tilt ?? this.position?.tilt ?? 0;
+      this.send(V.panTiltAbsolute({ address, panSpeed, tiltSpeed, pan: p, tilt: t }), 'pan/tilt');
+      target.pan = p;
+      target.tilt = t;
+    }
+    if (zoom !== undefined) {
+      const z = clamp(zoom, limits.zoom);
+      this.send(V.zoomDirect({ address, zoom: z }), 'zoom');
+      target.zoom = z;
+    }
+    this.commanded = target;
+  }
+
+  /** Halt pan/tilt and zoom wherever they are. */
+  stopMotion() {
+    const address = this.config.viscaAddress;
+    clearTimeout(this.jogTimer);
+    this.jogging = false;
+    this.send(V.panTiltStop(address), 'stop');
+    this.send(V.zoomVariable({ address, direction: 0 }), 'zoom stop');
+    this.commanded = null;
+    this.emit('change');
+  }
+
+  /**
+   * Joystick-style movement with a dead-man switch: if no new jog command arrives within
+   * `ttlMs` the camera is stopped automatically (a lost "button released" event must never
+   * leave a camera running into its end stop).
+   * @param {{pan?:number,tilt?:number,zoom?:number,speed?:number,ttlMs?:number}} p
+   *   pan/tilt/zoom are -1, 0 or +1; speed is 0..1 (fraction of the camera's maximum)
+   */
+  jog({ pan = 0, tilt = 0, zoom = 0, speed = 0.5, ttlMs = 600 }) {
+    const address = this.config.viscaAddress;
+    const m = this.config.motion;
+    const f = Math.min(1, Math.max(0.02, speed));
+    clearTimeout(this.jogTimer);
+    if (!pan && !tilt && !zoom) return this.stopMotion();
+    this.jogging = true;
+    this.send(
+      V.panTiltDrive({
+        address,
+        panSpeed: Math.max(1, Math.round(f * m.panSpeedIndexMax)),
+        tiltSpeed: Math.max(1, Math.round(f * m.tiltSpeedIndexMax)),
+        panDir: Math.sign(pan),
+        tiltDir: Math.sign(tilt),
+      }),
+      'jog',
+    );
+    this.send(V.zoomVariable({ address, direction: Math.sign(zoom), speed: Math.round(f * 7) }), 'jog zoom');
+    this.commanded = null;
+    this.jogTimer = setTimeout(() => {
+      this.log.warn('jog dead-man timeout: stopping');
+      this.stopMotion();
+    }, ttlMs);
+    this.emit('change');
+    return undefined;
+  }
+
+  home() {
+    this.commanded = null;
+    this.send(V.home(this.config.viscaAddress), 'home');
+  }
+
+  recallPreset(number) {
+    this.commanded = null;
+    this.send(V.preset({ address: this.config.viscaAddress, action: 'recall', number }), 'preset recall');
+  }
+
+  storePreset(number) {
+    this.send(V.preset({ address: this.config.viscaAddress, action: 'store', number }), 'preset store');
+  }
+}
+
+module.exports = { Camera };

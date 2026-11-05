@@ -1,0 +1,493 @@
+'use strict';
+
+/**
+ * The controller is the single place where "things the user can do" live.
+ *
+ * Every action (recall a scene, Smooth-to-Point, jog, stop, save a scene, ...) is a named
+ * method in ACTIONS. The Electron UI calls them over IPC, the Stream Deck / Companion calls
+ * them over HTTP or WebSocket – same code, same validation, same result. That is what
+ * guarantees every button in the app can also be put on a Stream Deck key.
+ *
+ * It also owns the cameras (created from config.json) and the motion engine, and publishes a
+ * throttled `state` snapshot for the UI and WebSocket clients.
+ */
+
+const { EventEmitter } = require('node:events');
+const { Camera } = require('./camera/camera');
+const { MotionEngine } = require('./motion/engine');
+const { listEasings, EASINGS } = require('./motion/easing');
+const { probeCamera } = require('./camera/probe');
+const { PROTOCOLS } = require('./visca/transport');
+const { slug } = require('./config');
+
+class ActionError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const isNum = (v) => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
+
+class Controller extends EventEmitter {
+  /**
+   * @param {{configStore:import('./config').ConfigStore, logger:import('./logger').Logger,
+   *          appInfo:object, forceSimulate?:boolean, hooks?:object}} deps
+   *   hooks: optional platform actions supplied by the Electron shell / updater
+   *   ({checkUpdate, installUpdate, revertUpdate, updateStatus, openConfigFolder, serverStatus})
+   */
+  constructor({ configStore, logger, appInfo, forceSimulate = false, hooks = {} }) {
+    super();
+    this.store = configStore;
+    this.logger = logger;
+    this.log = logger.scope('app');
+    this.appInfo = appInfo;
+    this.forceSimulate = forceSimulate;
+    this.hooks = hooks;
+    this.cameras = new Map();
+    this.activeSceneId = null;
+    this.transition = null; // set in init() from config
+    this.dirty = true;
+
+    this.engine = new MotionEngine({
+      getCamera: (id) => this.cameras.get(id),
+      getSettings: () => this.config.smooth,
+      logger,
+    });
+    for (const ev of ['start', 'tick', 'end']) this.engine.on(ev, () => this.markDirty());
+  }
+
+  get config() {
+    return this.store.config;
+  }
+
+  async init() {
+    const s = this.config.smooth;
+    this.transition = { durationMs: s.defaultDurationMs, easing: s.defaultEasing, useSceneTiming: true };
+    this.store.on('change', () => this._syncCameras().catch((e) => this.log.error(e.message)));
+    await this._syncCameras();
+    this.stateTimer = setInterval(() => {
+      if (!this.dirty) return;
+      this.dirty = false;
+      this.emit('state', this.getState());
+    }, 100);
+    this.stateTimer.unref?.();
+    for (const w of this.store.warnings) this.log.warn(`config: ${w}`);
+  }
+
+  async shutdown() {
+    clearInterval(this.stateTimer);
+    this.engine.cancel({ stop: false });
+    for (const cam of this.cameras.values()) cam.stop();
+    this.cameras.clear();
+  }
+
+  markDirty() {
+    this.dirty = true;
+  }
+
+  /** Create / restart / remove Camera objects so they match config.cameras. */
+  async _syncCameras() {
+    const wanted = new Map(this.config.cameras.map((c) => [c.id, this.forceSimulate ? { ...c, simulate: true } : c]));
+    for (const [id, cam] of this.cameras) {
+      const next = wanted.get(id);
+      if (!next || JSON.stringify(next) !== JSON.stringify(cam.config)) {
+        this.engine.cancel({ cameraIds: [id], stop: false });
+        cam.stop();
+        this.cameras.delete(id);
+      }
+    }
+    const starting = [];
+    for (const [id, cfg] of wanted) {
+      if (this.cameras.has(id)) continue;
+      const cam = new Camera(cfg, { logger: this.logger });
+      cam.on('change', () => this.markDirty());
+      this.cameras.set(id, cam);
+      if (cfg.enabled) starting.push(cam.start());
+    }
+    // keep config order
+    this.cameras = new Map([...wanted.keys()].filter((id) => this.cameras.has(id)).map((id) => [id, this.cameras.get(id)]));
+    await Promise.all(starting);
+    this.markDirty();
+  }
+
+  // ----- helpers ------------------------------------------------------------------------------
+
+  /** Accepts "cam2", "2" (1-based position) or the camera name. */
+  resolveCamera(ref) {
+    if (ref === undefined || ref === null || ref === '') throw new ActionError('camera is required');
+    const key = String(ref).trim();
+    if (this.cameras.has(key)) return this.cameras.get(key);
+    const list = [...this.cameras.values()];
+    if (/^\d+$/.test(key) && list[Number(key) - 1]) return list[Number(key) - 1];
+    const byName = list.find((c) => c.config.name.toLowerCase() === key.toLowerCase());
+    if (byName) return byName;
+    throw new ActionError(`unknown camera "${ref}" (have: ${list.map((c) => c.id).join(', ')})`, 404);
+  }
+
+  resolveCameras(ref) {
+    if (ref === undefined || ref === null || ref === '' || ref === 'all') return [...this.cameras.values()];
+    const parts = Array.isArray(ref) ? ref : String(ref).split(',');
+    return parts.map((p) => this.resolveCamera(p));
+  }
+
+  resolveScene(ref) {
+    const key = String(ref ?? '').trim();
+    const scenes = this.config.scenes;
+    const scene =
+      scenes.find((s) => s.id === key) ||
+      (/^\d+$/.test(key) ? scenes[Number(key) - 1] : null) ||
+      scenes.find((s) => s.name.toLowerCase() === key.toLowerCase());
+    if (!scene) throw new ActionError(`unknown scene "${ref}" (have: ${scenes.map((s) => s.id).join(', ') || 'none'})`, 404);
+    return scene;
+  }
+
+  _timing(params, scene) {
+    const t = this.transition;
+    let durationMs;
+    if (isNum(params.durationMs)) durationMs = Number(params.durationMs);
+    else if (isNum(params.duration)) durationMs = Number(params.duration) * 1000; // seconds, for friendly URLs
+    else if (scene && t.useSceneTiming && scene.durationMs !== undefined) durationMs = scene.durationMs;
+    else durationMs = t.durationMs;
+    let easing = params.easing || (scene && t.useSceneTiming && scene.easing) || t.easing;
+    if (!EASINGS[easing]) throw new ActionError(`unknown easing "${easing}" (have: ${Object.keys(EASINGS).join(', ')})`);
+    return { durationMs: Math.max(0, Math.min(120000, durationMs)), easing };
+  }
+
+  /** Strip the internal promise so the result can be sent as JSON. */
+  async _run(promise, wait) {
+    const info = await promise;
+    const { done, ...rest } = info;
+    if (wait) {
+      let timer;
+      const timeout = new Promise((r) => (timer = setTimeout(() => r({ status: 'timeout' }), 120000)));
+      rest.finished = await Promise.race([done, timeout]);
+      clearTimeout(timer);
+    }
+    return rest;
+  }
+
+  _saveScenes(mutator) {
+    this.store.update((raw) => {
+      raw.scenes = Array.isArray(raw.scenes) ? raw.scenes : [];
+      mutator(raw.scenes);
+    });
+    this.markDirty();
+  }
+
+  /** Read live positions; cameras that do not answer are reported, not silently skipped. */
+  async _capture(cameraRefs) {
+    const cams = this.resolveCameras(cameraRefs);
+    const out = {};
+    const missing = [];
+    await Promise.all(
+      cams.map(async (cam) => {
+        try {
+          out[cam.id] = await cam.inquirePosition(500);
+        } catch {
+          if (cam.position) out[cam.id] = { ...cam.position };
+          else missing.push(cam.id);
+        }
+      }),
+    );
+    return { positions: out, missing };
+  }
+
+  // ----- state --------------------------------------------------------------------------------
+
+  getState() {
+    const motion = this.engine.status();
+    if (!motion.running && this.activeSceneId && !this.config.scenes.some((s) => s.id === this.activeSceneId)) {
+      this.activeSceneId = null;
+    }
+    return {
+      app: this.appInfo,
+      configFile: this.store.file,
+      configWarnings: this.store.warnings,
+      simulateAll: this.forceSimulate,
+      cameras: [...this.cameras.values()].map((c) => ({ ...c.snapshot(), moving: this.engine.isMoving(c.id) })),
+      scenes: this.config.scenes,
+      activeSceneId: this.activeSceneId,
+      motion,
+      transition: this.transition,
+      easings: listEasings(),
+      protocols: Object.entries(PROTOCOLS).map(([id, p]) => ({ id, label: p.label, defaultPort: p.defaultPort })),
+      settings: {
+        server: { ...this.config.server, token: this.config.server.token ? '••••••' : '' },
+        update: { ...this.config.update, token: this.config.update.token ? '••••••' : '' },
+        smooth: this.config.smooth,
+      },
+      server: this.hooks.serverStatus?.() || null,
+      update: this.hooks.updateStatus?.() || null,
+      verbose: this.logger.verbose,
+    };
+  }
+
+  // ----- dispatch -----------------------------------------------------------------------------
+
+  /** Run an action by name. Throws ActionError (with .status) on bad input. */
+  async dispatch(action, params = {}) {
+    const fn = Object.prototype.hasOwnProperty.call(ACTIONS, action) ? ACTIONS[action] : null;
+    if (!fn) throw new ActionError(`unknown action "${action}"`, 404);
+    const result = await fn.call(this, params || {});
+    this.markDirty();
+    return result;
+  }
+}
+
+/** All actions. `this` is the Controller. Each receives one plain params object. */
+const ACTIONS = {
+  getState() {
+    return this.getState();
+  },
+
+  /** Recall a scene: every camera in it moves at once, finishing together. */
+  async recallScene(p) {
+    const scene = this.resolveScene(p.id ?? p.scene);
+    const targets = Object.entries(scene.cameras)
+      .filter(([camId]) => this.cameras.has(camId))
+      .map(([camera, t]) => ({ camera, ...t }));
+    if (!targets.length) throw new ActionError(`scene "${scene.name}" has no camera positions yet – save some first`);
+    const timing = this._timing(p, scene);
+    this.activeSceneId = scene.id;
+    this.log.info(`scene "${scene.name}" (${targets.length} cameras, ${(timing.durationMs / 1000).toFixed(1)} s, ${timing.easing})`);
+    const result = await this._run(this.engine.moveTo(targets, { ...timing, label: scene.name, sceneId: scene.id }), p.wait);
+    return { scene: scene.id, ...result };
+  },
+
+  /**
+   * Smooth-to-Point to explicit coordinates.
+   *   { camera: 'cam1', pan, tilt, zoom, durationMs?, easing? }        one camera
+   *   { moves: [{camera, pan, tilt, zoom}, ...], durationMs?, easing? } several, synchronized
+   */
+  async smoothTo(p) {
+    const list = Array.isArray(p.moves) ? p.moves : [p];
+    const targets = list.map((m) => {
+      const cam = this.resolveCamera(m.camera ?? m.cam);
+      const t = { camera: cam.id };
+      for (const axis of ['pan', 'tilt', 'zoom']) if (isNum(m[axis])) t[axis] = Number(m[axis]);
+      if (isNum(m.preset)) t.preset = Number(m.preset);
+      if (Object.keys(t).length === 1) throw new ActionError(`no pan/tilt/zoom given for ${cam.id}`);
+      return t;
+    });
+    this.activeSceneId = null;
+    return this._run(this.engine.moveTo(targets, { ...this._timing(p), label: 'Smooth-to-Point' }), p.wait);
+  },
+
+  /** Stop all motion (or only some cameras). */
+  stop(p) {
+    const cams = this.resolveCameras(p.camera ?? p.cameras);
+    this.engine.cancel({ cameraIds: cams.map((c) => c.id), stop: true });
+    return { stopped: cams.map((c) => c.id) };
+  },
+
+  home(p) {
+    const cams = this.resolveCameras(p.camera ?? p.cameras);
+    this.engine.cancel({ cameraIds: cams.map((c) => c.id), stop: false });
+    for (const c of cams) c.home();
+    this.activeSceneId = null;
+    return { homed: cams.map((c) => c.id) };
+  },
+
+  /** Joystick: pan/tilt/zoom in -1..1, speed 0..1. Stops by itself after ttlMs without a refresh. */
+  jog(p) {
+    const cam = this.resolveCamera(p.camera);
+    this.engine.cancel({ cameraIds: [cam.id], stop: false });
+    const dir = (v) => Math.sign(Number(v) || 0);
+    cam.jog({
+      pan: dir(p.pan),
+      tilt: dir(p.tilt),
+      zoom: dir(p.zoom),
+      speed: isNum(p.speed) ? Number(p.speed) : 0.5,
+      ttlMs: isNum(p.ttlMs) ? Math.min(30000, Math.max(100, Number(p.ttlMs))) : 600,
+    });
+    this.activeSceneId = null;
+    return { camera: cam.id };
+  },
+
+  recallPreset(p) {
+    const cam = this.resolveCamera(p.camera);
+    const n = Number(p.preset);
+    if (!Number.isInteger(n) || n < 0 || n > 254) throw new ActionError('preset must be 0..254');
+    this.engine.cancel({ cameraIds: [cam.id], stop: false });
+    cam.recallPreset(n);
+    return { camera: cam.id, preset: n };
+  },
+
+  storePreset(p) {
+    const cam = this.resolveCamera(p.camera);
+    const n = Number(p.preset);
+    if (!Number.isInteger(n) || n < 0 || n > 254) throw new ActionError('preset must be 0..254');
+    cam.storePreset(n);
+    return { camera: cam.id, preset: n };
+  },
+
+  /** Global transition used by scene buttons (UI and Stream Deck alike). */
+  setTransition(p) {
+    const t = { ...this.transition };
+    if (isNum(p.durationMs)) t.durationMs = Math.max(0, Math.min(120000, Number(p.durationMs)));
+    if (p.easing !== undefined) {
+      if (!EASINGS[p.easing]) throw new ActionError(`unknown easing "${p.easing}"`);
+      t.easing = p.easing;
+    }
+    if (p.useSceneTiming !== undefined) t.useSceneTiming = p.useSceneTiming === true || p.useSceneTiming === 'true';
+    this.transition = t;
+    return t;
+  },
+
+  // ----- scene editing (persisted to config.json) ---------------------------------------------
+
+  /** Store the cameras' CURRENT positions into a scene ("teach" a scene). */
+  async saveScene(p) {
+    const scene = this.resolveScene(p.id ?? p.scene);
+    // default: the cameras already in the scene; a brand-new (empty) scene captures all of them
+    const inScene = Object.keys(scene.cameras).filter((id) => this.cameras.has(id));
+    const { positions, missing } = await this._capture(p.cameras ?? (inScene.length ? inScene : 'all'));
+    if (!Object.keys(positions).length) throw new ActionError('no camera reported its position – are they online?', 409);
+    this._saveScenes((scenes) => {
+      const raw = scenes.find((s) => slug(s.id || s.name) === scene.id) || scenes.find((s) => s.name === scene.name);
+      raw.cameras = { ...(raw.cameras || {}) };
+      for (const [id, pos] of Object.entries(positions)) {
+        raw.cameras[id] = { pan: Math.round(pos.pan), tilt: Math.round(pos.tilt), zoom: Math.round(pos.zoom) };
+      }
+    });
+    this.log.info(`scene "${scene.name}" updated from live positions (${Object.keys(positions).join(', ')})`);
+    return { scene: scene.id, saved: positions, missing };
+  },
+
+  async createScene(p) {
+    const name = String(p.name || '').trim() || `Scene ${this.config.scenes.length + 1}`;
+    let cameras = {};
+    let missing = [];
+    if (p.capture !== false) {
+      const cap = await this._capture('all');
+      missing = cap.missing;
+      for (const [id, pos] of Object.entries(cap.positions)) cameras[id] = { pan: Math.round(pos.pan), tilt: Math.round(pos.tilt), zoom: Math.round(pos.zoom) };
+    }
+    if (p.cameras && typeof p.cameras === 'object') cameras = p.cameras;
+    const taken = new Set(this.config.scenes.map((s) => s.id));
+    let id = slug(p.id || name);
+    for (let i = 2; taken.has(id); i++) id = `${slug(p.id || name)}-${i}`;
+    const entry = { id, name, cameras };
+    if (/^#[0-9a-f]{6}$/i.test(p.color || '')) entry.color = p.color;
+    this._saveScenes((scenes) => scenes.push(entry));
+    return { scene: id, missing };
+  },
+
+  updateScene(p) {
+    const scene = this.resolveScene(p.id);
+    this._saveScenes((scenes) => {
+      const raw = scenes.find((s) => slug(s.id || s.name) === scene.id) || scenes.find((s) => s.name === scene.name);
+      if (p.name !== undefined) raw.name = String(p.name).trim() || raw.name;
+      if (p.color !== undefined) raw.color = /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : undefined;
+      if (p.durationMs !== undefined) raw.durationMs = p.durationMs === null || p.durationMs === '' ? undefined : Number(p.durationMs);
+      if (p.easing !== undefined) raw.easing = p.easing && EASINGS[p.easing] ? p.easing : undefined;
+      if (p.cameras && typeof p.cameras === 'object') {
+        raw.cameras = {};
+        for (const [id, t] of Object.entries(p.cameras)) {
+          if (!t) continue;
+          const e = {};
+          for (const k of ['pan', 'tilt', 'zoom', 'preset']) if (isNum(t[k])) e[k] = Math.round(Number(t[k]));
+          if (Object.keys(e).length) raw.cameras[id] = e;
+        }
+      }
+    });
+    return { scene: scene.id };
+  },
+
+  deleteScene(p) {
+    const scene = this.resolveScene(p.id);
+    this._saveScenes((scenes) => {
+      const i = scenes.findIndex((s) => slug(s.id || s.name) === scene.id);
+      if (i >= 0) scenes.splice(i, 1);
+    });
+    if (this.activeSceneId === scene.id) this.activeSceneId = null;
+    return { deleted: scene.id };
+  },
+
+  moveScene(p) {
+    const scene = this.resolveScene(p.id);
+    const delta = Number(p.delta) < 0 ? -1 : 1;
+    this._saveScenes((scenes) => {
+      const i = scenes.findIndex((s) => slug(s.id || s.name) === scene.id);
+      const j = i + delta;
+      if (i < 0 || j < 0 || j >= scenes.length) return;
+      [scenes[i], scenes[j]] = [scenes[j], scenes[i]];
+    });
+    return { scene: scene.id };
+  },
+
+  // ----- settings -----------------------------------------------------------------------------
+
+  /** Replace the camera list (Settings dialog). Positions inside scenes are kept. */
+  updateCameras(p) {
+    if (!Array.isArray(p.cameras)) throw new ActionError('cameras must be a list');
+    this.store.update((raw) => {
+      const old = new Map((raw.cameras || []).map((c) => [c.id, c]));
+      raw.cameras = p.cameras.map((c, i) => {
+        const prev = old.get(c.id) || {};
+        const next = { ...prev, id: c.id || `cam${i + 1}`, name: c.name, ip: c.ip, protocol: c.protocol, port: isNum(c.port) ? Number(c.port) : undefined };
+        if (c.viscaAddress !== undefined) next.viscaAddress = Number(c.viscaAddress) || 1;
+        if (c.enabled !== undefined) next.enabled = c.enabled !== false;
+        if (c.simulate !== undefined) next.simulate = c.simulate === true;
+        return next;
+      });
+    });
+    return { cameras: this.config.cameras.map((c) => c.id), warnings: this.store.warnings };
+  },
+
+  /** Change server / update / smooth sections (Settings dialog). Masked tokens are left alone. */
+  updateSettings(p) {
+    const keep = (v) => v === '••••••';
+    this.store.update((raw) => {
+      for (const section of ['server', 'update', 'smooth']) {
+        if (!p[section] || typeof p[section] !== 'object') continue;
+        raw[section] = { ...(raw[section] || {}) };
+        for (const [k, v] of Object.entries(p[section])) if (!(k === 'token' && keep(v))) raw[section][k] = v;
+      }
+    });
+    this.emit('settings-changed', this.config);
+    return { warnings: this.store.warnings };
+  },
+
+  reloadConfig() {
+    this.store.load();
+    return { warnings: this.store.warnings };
+  },
+
+  async probeCamera(p) {
+    if (!p.ip) throw new ActionError('ip is required');
+    return probeCamera(String(p.ip).trim(), { timeoutMs: 900 });
+  },
+
+  getLog(p) {
+    return this.logger.entries(isNum(p.limit) ? Number(p.limit) : 200);
+  },
+
+  setVerbose(p) {
+    this.logger.verbose = p.verbose === true || p.verbose === 'true';
+    return { verbose: this.logger.verbose };
+  },
+
+  // ----- provided by the Electron shell / updater ---------------------------------------------
+
+  checkUpdate() {
+    if (!this.hooks.checkUpdate) throw new ActionError('updates are not available here', 501);
+    return this.hooks.checkUpdate();
+  },
+  installUpdate() {
+    if (!this.hooks.installUpdate) throw new ActionError('updates are not available here', 501);
+    this.engine.cancel({ stop: true }); // never restart with a camera mid-move
+    return this.hooks.installUpdate();
+  },
+  revertUpdate() {
+    if (!this.hooks.revertUpdate) throw new ActionError('updates are not available here', 501);
+    return this.hooks.revertUpdate();
+  },
+  openConfigFolder() {
+    if (!this.hooks.openConfigFolder) throw new ActionError('not available here', 501);
+    return this.hooks.openConfigFolder();
+  },
+};
+
+module.exports = { Controller, ActionError, ACTIONS };

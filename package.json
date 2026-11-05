@@ -1,0 +1,73 @@
+{
+  "name": "ptz-director",
+  "productName": "PTZ Director",
+  "version": "1.0.0",
+  "description": "Multi-camera scene control with synchronized Smooth-to-Point moves for Datavideo PTC-145T PTZ cameras (VISCA over IP). Stream Deck / Companion ready.",
+  "main": "main.js",
+  "author": "maringouin10",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "ptzDirector": {
+    "shellLevel": 1
+  },
+  "scripts": {
+    "start": "electron .",
+    "start:sim": "electron . --simulate",
+    "test": "node --test --test-concurrency=1 --test-timeout=60000 \"test/*.test.js\"",
+    "fake-camera": "node tools/fake-camera.js",
+    "probe": "node tools/probe.js",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^45.2.3",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "io.github.maringouin10.ptz-director",
+    "productName": "PTZ Director",
+    "copyright": "Copyright © maringouin10",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "package.json",
+      "config.json",
+      "src/**/*",
+      "!**/*.map"
+    ],
+    "asar": true,
+    "mac": {
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "target": [
+        { "target": "dmg", "arch": ["x64", "arm64"] },
+        { "target": "zip", "arch": ["x64", "arm64"] }
+      ]
+    },
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "AudioVideo",
+      "target": ["AppImage"]
+    }
+  }
+}

@@ -1,0 +1,242 @@
+'use strict';
+
+/**
+ * Local control server for Stream Deck / Bitfocus Companion / scripts.
+ *
+ *   HTTP       GET or POST http://<host>:<port>/api/...      (see routes.js, docs/STREAMDECK.md)
+ *   WebSocket  ws://<host>:<port>/ws
+ *              -> {"id":1,"action":"recallScene","params":{"id":"full"}}
+ *              <- {"id":1,"ok":true,"result":{...}}
+ *              <- {"event":"state","data":{...}}    pushed whenever something changes (max 10/s)
+ *
+ * Safety
+ *   - binds to 127.0.0.1 by default (set server.host to "0.0.0.0" to accept LAN clients)
+ *   - optional token: header "Authorization: Bearer <token>", "X-API-Key", or ?token=
+ *   - Host header check against DNS-rebinding (a web page in a browser cannot drive the
+ *     cameras through a hostname that points at this machine)
+ *   - no CORS headers: other web pages cannot read the responses
+ *   - settings / update actions are not reachable remotely (routes.REMOTE_ACTIONS)
+ */
+
+const http = require('node:http');
+const net = require('node:net');
+const crypto = require('node:crypto');
+const { WsServer } = require('./ws');
+const { matchRoute, endpointCatalog, REMOTE_ACTIONS } = require('./routes');
+
+const MAX_BODY = 64 * 1024;
+
+function tokenMatches(given, expected) {
+  if (!expected) return true;
+  if (typeof given !== 'string' || !given) return false;
+  const a = crypto.createHash('sha256').update(given).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+/** Hosts we accept in the Host header: IP literals, localhost, *.local, and anything configured. */
+function hostAllowed(hostHeader, allowed) {
+  if (!hostHeader) return false;
+  let host = hostHeader.trim().toLowerCase();
+  if (host.startsWith('[')) host = host.slice(1, host.indexOf(']'));
+  else host = host.replace(/:\d+$/, '');
+  if (net.isIP(host)) return true;
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.localhost')) return true;
+  return allowed.map((h) => h.toLowerCase()).includes(host);
+}
+
+class ApiServer {
+  /**
+   * @param {{controller:import('../controller').Controller, getConfig:()=>object, logger:object}} deps
+   */
+  constructor({ controller, getConfig, logger }) {
+    this.controller = controller;
+    this.getConfig = getConfig;
+    this.log = logger.scope('api');
+    this.server = null;
+    this.ws = null;
+    this.error = null;
+    this.listening = null; // {host, port}
+    this.requests = 0;
+    this._onState = (state) => this.ws?.broadcast(JSON.stringify({ event: 'state', data: state }));
+  }
+
+  status() {
+    const cfg = this.getConfig().server;
+    const host = this.listening?.host;
+    const shownHost = !host || host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
+    return {
+      enabled: cfg.enabled,
+      listening: !!this.listening,
+      host: host || cfg.host,
+      port: this.listening?.port || cfg.port,
+      baseUrl: this.listening ? `http://${shownHost}:${this.listening.port}` : null,
+      lanAccess: host === '0.0.0.0' || host === '::',
+      tokenRequired: !!cfg.token,
+      clients: this.ws ? this.ws.clients.size : 0,
+      requests: this.requests,
+      error: this.error,
+    };
+  }
+
+  /** Start (or restart with new settings). Never throws: errors are reported in status(). */
+  async start() {
+    await this.stop();
+    const cfg = this.getConfig().server;
+    if (!cfg.enabled) return this.status();
+    const server = http.createServer((req, res) => this._handle(req, res));
+    this.ws = new WsServer(server, { path: '/ws', accept: (req, url) => this._authorize(req, url) });
+    this.ws.on('connection', (client) => this._onWsClient(client));
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(cfg.port, cfg.host, () => {
+          server.off('error', reject);
+          resolve();
+        });
+      });
+      server.on('error', (e) => this.log.error(e.message));
+      this.server = server;
+      const addr = server.address();
+      this.listening = { host: cfg.host, port: addr.port };
+      this.error = null;
+      this.controller.on('state', this._onState);
+      this.log.info(`Stream Deck API on http://${cfg.host}:${addr.port}  (WebSocket /ws)`);
+    } catch (e) {
+      this.error = e.code === 'EADDRINUSE' ? `port ${cfg.port} is already in use` : e.message;
+      this.log.error(`API server not started: ${this.error}`);
+      this.ws.close();
+      this.ws = null;
+    }
+    return this.status();
+  }
+
+  async stop() {
+    this.controller.off('state', this._onState);
+    this.ws?.close();
+    this.ws = null;
+    const server = this.server;
+    this.server = null;
+    this.listening = null;
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(() => r()));
+    }
+  }
+
+  /** @returns {null | {status:number, text:string}} null when allowed */
+  _authorize(req, url) {
+    const cfg = this.getConfig().server;
+    if (!hostAllowed(req.headers.host, cfg.allowedHosts || [])) {
+      return { status: 403, text: 'Forbidden (Host header not allowed; add it to server.allowedHosts)' };
+    }
+    if (cfg.token) {
+      const auth = req.headers.authorization || '';
+      const given = auth.startsWith('Bearer ') ? auth.slice(7) : req.headers['x-api-key'] || url.searchParams.get('token');
+      if (!tokenMatches(given, cfg.token)) return { status: 401, text: 'Unauthorized (wrong or missing token)' };
+    }
+    return null;
+  }
+
+  _send(res, status, body, type = 'application/json; charset=utf-8') {
+    const text = typeof body === 'string' ? body : JSON.stringify(body);
+    res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(text);
+  }
+
+  async _handle(req, res) {
+    this.requests++;
+    const url = new URL(req.url, 'http://x');
+    const denied = this._authorize(req, url);
+    if (denied) return this._send(res, denied.status, { ok: false, error: denied.text });
+    if (req.method !== 'GET' && req.method !== 'POST') return this._send(res, 405, { ok: false, error: 'use GET or POST' });
+
+    if (url.pathname === '/' || url.pathname === '/index.html') return this._send(res, 200, this._indexPage(), 'text/html; charset=utf-8');
+    if (url.pathname === '/api/endpoints') {
+      return this._send(res, 200, { ok: true, groups: endpointCatalog(this.controller.getState(), this.status().baseUrl) });
+    }
+
+    const found = matchRoute(url.pathname);
+    if (!found) return this._send(res, 404, { ok: false, error: `no route ${url.pathname} – see GET /api/endpoints` });
+
+    let body = null;
+    if (req.method === 'POST') {
+      try {
+        body = await readJson(req);
+      } catch (e) {
+        return this._send(res, 400, { ok: false, error: e.message });
+      }
+    }
+    const query = Object.fromEntries(url.searchParams);
+    delete query.token;
+    const action = found.route.action || found.match.name;
+    if (!REMOTE_ACTIONS.has(action)) return this._send(res, 403, { ok: false, error: `action "${action}" is not available remotely` });
+
+    try {
+      const params = found.route.params(found.match, query, body);
+      let result = await this.controller.dispatch(action, params);
+      if (found.route.pick) result = found.route.pick(result);
+      this.log.debug(`${req.method} ${url.pathname} -> ok`);
+      return this._send(res, 200, { ok: true, result });
+    } catch (e) {
+      this.log.warn(`${req.method} ${url.pathname}: ${e.message}`);
+      return this._send(res, e.status || 500, { ok: false, error: e.message });
+    }
+  }
+
+  _onWsClient(client) {
+    client.send(JSON.stringify({ event: 'state', data: this.controller.getState() }));
+    client.on('message', async (text) => {
+      let msg;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return client.send(JSON.stringify({ ok: false, error: 'invalid JSON' }));
+      }
+      const reply = (o) => client.send(JSON.stringify({ id: msg.id ?? null, ...o }));
+      if (!REMOTE_ACTIONS.has(msg.action)) return reply({ ok: false, error: `action "${msg.action}" is not available remotely` });
+      try {
+        return reply({ ok: true, result: await this.controller.dispatch(msg.action, msg.params || {}) });
+      } catch (e) {
+        return reply({ ok: false, error: e.message });
+      }
+    });
+  }
+
+  /** A plain list of every URL, handy when setting up buttons from a browser. */
+  _indexPage() {
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+    const groups = endpointCatalog(this.controller.getState(), this.status().baseUrl);
+    const rows = groups
+      .map((g) => `<h2>${esc(g.title)}</h2><ul>${g.items.map((i) => `<li><b>${esc(i.label)}</b><br><code>${esc(i.method)} ${esc(i.url)}</code>${i.body ? `<br><code>${esc(i.body)}</code>` : ''}</li>`).join('')}</ul>`)
+      .join('');
+    return `<!doctype html><meta charset="utf-8"><title>PTZ Director API</title><style>body{font:14px system-ui;background:#0b1020;color:#e2e8f0;max-width:900px;margin:2rem auto;padding:0 1rem}code{color:#7dd3fc;word-break:break-all}h2{font-size:15px;color:#a5b4fc;margin-top:1.6rem}li{margin:.5rem 0}</style><h1>PTZ Director – Stream Deck API</h1><p>Paste these URLs into Bitfocus Companion (Generic HTTP) or a Stream Deck web-request action.</p>${rows}`;
+  }
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(new Error('body too large'));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8').trim();
+      if (!text) return resolve(null);
+      try {
+        resolve(JSON.parse(text));
+      } catch {
+        reject(new Error('body is not valid JSON'));
+      }
+      return undefined;
+    });
+    req.on('error', reject);
+  });
+}
+
+module.exports = { ApiServer, hostAllowed, tokenMatches };
