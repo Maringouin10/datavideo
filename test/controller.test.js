@@ -261,3 +261,42 @@ test('--simulate is a runtime override only: settings still show (and save) the 
     await ctl.shutdown();
   }
 });
+
+test('test mode toggle: simulates every camera, is saved in config.json, and can be switched off', async () => {
+  const file = tmpConfig(shipped);
+  const store = new ConfigStore(file);
+  store.load();
+  const ctl = new Controller({ configStore: store, logger: new Logger({ console: false }), appInfo: {} }); // no --simulate
+  await ctl.init();
+  try {
+    assert.equal(ctl.getState().testMode.on, false);
+    assert.ok(ctl.getState().cameras.every((c) => !c.simulate), 'real cameras by default');
+
+    assert.deepEqual(ctl.dispatch && (await ctl.dispatch('setTestMode', { on: true })), { on: true });
+    await sleep(150);
+    const st = ctl.getState();
+    assert.ok(st.cameras.every((c) => c.simulate && c.online), 'all simulated and answering');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).testMode, true, 'remembered across restarts');
+
+    // scenes really move the simulated cameras
+    const r = await ctl.dispatch('recallScene', { id: 'full', durationMs: 800, wait: true });
+    assert.equal(r.finished.status, 'completed');
+
+    await ctl.dispatch('setTestMode', { on: false });
+    await sleep(50);
+    assert.ok(ctl.getState().cameras.every((c) => !c.simulate), 'back to real cameras');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).testMode, undefined);
+  } finally {
+    await ctl.shutdown();
+  }
+});
+
+test('test mode started with --simulate cannot be switched off from the UI', async () => {
+  const { ctl } = await makeController(shipped);
+  try {
+    assert.equal(ctl.getState().testMode.lockedByLaunchFlag, true);
+    await assert.rejects(ctl.dispatch('setTestMode', { on: false }), /--simulate/);
+  } finally {
+    await ctl.shutdown();
+  }
+});

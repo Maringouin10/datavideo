@@ -35,7 +35,8 @@ Only write the keys you want to change; everything else uses the defaults below.
 | `defaultDurationMs` | 4000 | Transition duration when nothing else is specified |
 | `defaultEasing` | `easeInOutCubic` | `linear`, `easeInOutSine`, `easeInOutQuad`, `easeInOutCubic`, `easeInOutQuart`, `smootherstep`, `easeOutCubic`, `easeInCubic` |
 | `tickHz` | 20 | Updates per second sent to each moving camera (2–60) |
-| `lookaheadMs` | 150 | How far ahead on the path the camera is aimed |
+| `lookaheadMs` | 150 | How far ahead on the path the pan/tilt head is aimed |
+| `zoomLookaheadMs` | 60 | Same for the zoom (it reacts faster than the head) |
 | `speedHeadroom` | 1.25 | Speed margin on top of what the path needs |
 | `autoExtendDuration` | true | Lengthen moves the heads cannot physically follow |
 | `finalRepeatMs` | 150 | Interval of the closed-loop landing passes |
@@ -72,6 +73,10 @@ Only write the keys you want to change; everything else uses the defaults below.
 | `fallbackToBranch` | true | Use the branch if the repository has no releases |
 | `token` | `""` | GitHub token, only needed for private repositories |
 | `apiBase` | `https://api.github.com` | For GitHub Enterprise: `https://<host>/api/v3` |
+
+## `testMode`
+
+`true` replaces every camera by a simulator (the **🧪 Test mode** button sets it). Nothing is sent to real cameras.
 
 ## `polling`
 

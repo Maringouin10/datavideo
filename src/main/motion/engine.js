@@ -350,7 +350,19 @@ class MotionEngine extends EventEmitter {
         move.lastIndex = index;
         this._sendPanTilt(move, ahead, index);
       }
-      if (tr.axes.includes('zoom')) this._sendZoom(move, ahead);
+      if (tr.axes.includes('zoom')) {
+        // VISCA zoom-direct has no speed parameter, so the zoom is steered by WHERE we aim it:
+        // a short look-ahead (the motor reacts faster than the head), pushed further ahead by
+        // the lag the camera last reported – never past the final target.
+        let zoom = tr.at(Math.min(T, t + settings.zoomLookaheadMs)).zoom;
+        if (fresh) {
+          const dir = Math.sign(tr.end.zoom - tr.start.zoom);
+          const lag = (tr.at(camera.positionAt - move.run.t0).zoom - camera.position.zoom) * dir;
+          zoom += dir * Math.max(0, lag);
+          zoom = dir > 0 ? Math.min(zoom, tr.end.zoom) : Math.max(zoom, tr.end.zoom);
+        }
+        this._sendZoom(move, { zoom });
+      }
       return;
     }
 

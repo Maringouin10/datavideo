@@ -32,11 +32,7 @@ npm install
 npm start
 ```
 
-No cameras at hand? Start with simulated cameras:
-
-```bash
-npm run start:sim
-```
+No cameras at hand? Click **🧪 Test mode** (top right): every camera is replaced by a simulator that moves like a real head, and a banner reminds you that nothing is sent to the real cameras. The setting is remembered; click again (or **Back to real cameras**) to leave it. From a terminal, `npm run start:sim` starts directly in test mode.
 
 Commands are identical on macOS (Terminal) and Windows (PowerShell or Command Prompt).
 

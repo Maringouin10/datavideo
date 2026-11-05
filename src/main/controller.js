@@ -87,8 +87,15 @@ class Controller extends EventEmitter {
   }
 
   /** Create / restart / remove Camera objects so they match config.cameras. */
+  /** Test mode: every camera replaced by a simulator (--simulate flag, or the in-app toggle saved in config.json). */
+  get simulateAll() {
+    return this.forceSimulate || this.config.testMode === true;
+  }
+
   async _syncCameras() {
-    const wanted = new Map(this.config.cameras.map((c) => [c.id, this.forceSimulate ? { ...c, simulate: true } : c]));
+    // In test mode a camera without an IP still gets a simulator, so the app can be tried out of the box.
+    const asTest = (c) => ({ ...c, simulate: true, enabled: c.enabled || !c.ip });
+    const wanted = new Map(this.config.cameras.map((c) => [c.id, this.simulateAll ? asTest(c) : c]));
     for (const [id, cam] of this.cameras) {
       const next = wanted.get(id);
       if (!next || JSON.stringify(next) !== JSON.stringify(cam.config)) {
@@ -204,7 +211,8 @@ class Controller extends EventEmitter {
       app: this.appInfo,
       configFile: this.store.file,
       configWarnings: this.store.warnings,
-      simulateAll: this.forceSimulate,
+      simulateAll: this.simulateAll,
+      testMode: { on: this.simulateAll, lockedByLaunchFlag: this.forceSimulate },
       cameras: [...this.cameras.values()].map((c) => ({ ...c.snapshot(), moving: this.engine.isMoving(c.id), target: this.engine.targetOf(c.id) })),
       scenes: this.config.scenes,
       activeSceneId: this.activeSceneId,
@@ -450,6 +458,19 @@ const ACTIONS = {
     });
     this.emit('settings-changed', this.config);
     return { warnings: this.store.warnings };
+  },
+
+  /** Mode test: replace every camera with a simulator (saved, survives a restart). */
+  setTestMode(p) {
+    const on = p.on === true || p.on === 'true' || p.on === '1';
+    if (this.forceSimulate && !on) throw new ActionError('the app was started with --simulate; restart it normally to leave test mode', 409);
+    this.engine.cancel({ stop: true });
+    this.store.update((raw) => {
+      if (on) raw.testMode = true;
+      else delete raw.testMode;
+    });
+    this.log.info(on ? 'TEST MODE on: all cameras are simulated' : 'test mode off: using the real cameras');
+    return { on: this.simulateAll };
   },
 
   reloadConfig() {

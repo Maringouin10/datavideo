@@ -255,3 +255,8 @@ label.inline { display: inline-flex; align-items: center; gap: 7px; color: var(-
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: #1f2a44; border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
+
+/* test mode: impossible to miss, so simulated cameras are never mistaken for the real ones */
+.banner.test { background: rgba(34, 211, 238, 0.1); border-color: rgba(34, 211, 238, 0.45); color: #a5f3fc; }
+.banner.test b { color: #22d3ee; letter-spacing: 0.6px; }
+#btn-test.primary { background: linear-gradient(180deg, #0891b2, #0e7490); border-color: #22d3ee; }

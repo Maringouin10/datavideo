@@ -27,6 +27,7 @@ const DEFAULTS = Object.freeze({
     defaultEasing: DEFAULT_EASING,
     tickHz: 20, // position updates per second sent to each camera while a move runs
     lookaheadMs: 150, // aim this far ahead of "now" on the path so the head never idles between updates
+    zoomLookaheadMs: 60, // the zoom motor reacts faster than the pan/tilt head, so it is aimed less far ahead
     speedHeadroom: 1.25, // ask for this much more speed than the path needs
     autoExtendDuration: true, // lengthen a move that is faster than the head can physically go
     finalRepeatMs: 150, // re-send the final position once, in case a UDP packet was lost
@@ -124,6 +125,7 @@ function normalizeConfig(raw) {
   s.defaultDurationMs = num(s.defaultDurationMs, 4000, { min: 0, max: 120000 }, warn, 'smooth.defaultDurationMs');
   s.tickHz = num(s.tickHz, 20, { min: 2, max: 60 }, warn, 'smooth.tickHz');
   s.lookaheadMs = num(s.lookaheadMs, 150, { min: 0, max: 1000 }, warn, 'smooth.lookaheadMs');
+  s.zoomLookaheadMs = num(s.zoomLookaheadMs, 60, { min: 0, max: 1000 }, warn, 'smooth.zoomLookaheadMs');
   s.speedHeadroom = num(s.speedHeadroom, 1.25, { min: 1, max: 4 }, warn, 'smooth.speedHeadroom');
   s.finalRepeatMs = num(s.finalRepeatMs, 150, { min: 0, max: 2000 }, warn, 'smooth.finalRepeatMs');
   s.autoExtendDuration = s.autoExtendDuration !== false;
@@ -131,6 +133,8 @@ function normalizeConfig(raw) {
     warn(`smooth.defaultEasing: unknown easing "${s.defaultEasing}", using ${DEFAULT_EASING}`);
     s.defaultEasing = DEFAULT_EASING;
   }
+
+  cfg.testMode = cfg.testMode === true;
 
   cfg.polling.intervalMs = num(cfg.polling.intervalMs, 300, { min: 100, max: 5000 }, warn, 'polling.intervalMs');
 

@@ -47,6 +47,24 @@ function renderChrome(state) {
       : null,
     state.motion.running ? chip('sim', 'Moving', `${Math.round(state.motion.progress * 100)}%`, state.motion.label) : null,
   ].filter(Boolean)); // replaceChildren(null) would print the text "null"
+  // ---- test mode ----
+  const test = state.testMode;
+  const testBtn = document.getElementById('btn-test');
+  testBtn.classList.toggle('primary', test.on);
+  testBtn.setAttribute('aria-pressed', String(test.on));
+  document.getElementById('btn-test-label').textContent = test.on ? 'Test mode ON' : 'Test mode';
+  const testBanner = document.getElementById('test-banner');
+  testBanner.hidden = !test.on;
+  if (test.on) {
+    testBanner.replaceChildren(
+      h('span', { text: '🧪' }),
+      h('span', { class: 'grow' }, h('b', { text: 'TEST MODE' }), ' – every camera is simulated. Nothing is sent to the real cameras. Scenes, Smooth-to-Point, joystick and the Stream Deck API all work as usual.'),
+      test.lockedByLaunchFlag
+        ? h('span', { class: 'note', text: 'started with --simulate' })
+        : h('button', { class: 'btn small', text: 'Back to real cameras', on: { click: () => setTestMode(false) } }),
+    );
+  }
+
   const problems = state.configWarnings || [];
   banner.hidden = !problems.length;
   if (problems.length) {
@@ -76,6 +94,11 @@ window.ptz.on((msg) => {
   else if (msg.type === 'update') for (const fn of updateListeners) fn(msg.data);
 });
 
+async function setTestMode(on) {
+  const r = await call('setTestMode', { on });
+  if (r) toast(on ? 'Test mode on: simulated cameras' : 'Test mode off: real cameras', 'ok');
+}
+document.getElementById('btn-test').addEventListener('click', () => app.state && setTestMode(!app.state.testMode.on));
 document.getElementById('btn-settings').addEventListener('click', () => app.state && openSettings(app));
 document.getElementById('btn-update').addEventListener('click', () => app.state && openUpdate(app));
 

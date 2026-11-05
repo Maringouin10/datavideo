@@ -172,7 +172,7 @@ export function openSettings(app) {
         addRow({ id: `cam${n}`, name: `Cam ${n}`, protocol: 'visca-udp', port: 52381 });
       } } })),
     h('p', { class: 'note' }, 'Datavideo does not publish which VISCA-over-IP port the PTC-145T firmware uses – press “Detect” to find it. “Sim” replaces the camera with a built-in simulator.'),
-    st.simulateAll ? h('p', { class: 'note warn', text: 'The app was started with --simulate: every camera is simulated right now, whatever is ticked here.' }) : null);
+    st.simulateAll ? h('p', { class: 'note warn', text: 'Test mode is on: every camera is simulated right now, whatever is ticked here.' }) : null);
 
   // ---- API server ----
   const srv = {
