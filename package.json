@@ -31,7 +31,7 @@
   "build": {
     "appId": "io.github.maringouin10.ptz-director",
     "productName": "PTZ Director",
-    "copyright": "Copyright © maringouin10",
+    "copyright": "Copyright \u00a9 maringouin10",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -49,15 +49,40 @@
       "category": "public.app-category.video",
       "icon": "build/icon.png",
       "target": [
-        { "target": "dmg", "arch": ["x64", "arm64"] },
-        { "target": "zip", "arch": ["x64", "arm64"] }
-      ]
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "identity": "-",
+      "hardenedRuntime": false,
+      "artifactName": "PTZ-Director-${version}-${arch}-mac.${ext}"
     },
     "win": {
       "icon": "build/icon.png",
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
     },
     "nsis": {
@@ -68,7 +93,13 @@
     "linux": {
       "icon": "build/icon.png",
       "category": "AudioVideo",
-      "target": ["AppImage"]
+      "target": [
+        "AppImage"
+      ]
+    },
+    "dmg": {
+      "title": "PTZ Director",
+      "artifactName": "PTZ-Director-${version}-${arch}.dmg"
     }
   }
 }
