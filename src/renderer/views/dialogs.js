@@ -1,0 +1,306 @@
+// Modal dialogs: scene editor, settings, update.
+
+import { h, call, toast, modal, SCENE_COLORS } from '../lib/dom.js';
+
+const num = (v) => (v === '' || v === null || v === undefined ? undefined : Number(v));
+
+// ------------------------------------------------------------------------------------------
+// Scene editor
+// ------------------------------------------------------------------------------------------
+
+export function openSceneEditor(app, sceneId) {
+  const state = app.state;
+  const scene = state.scenes.find((x) => x.id === sceneId);
+  if (!scene) return;
+
+  const name = h('input', { class: 'input', value: scene.name });
+  let color = scene.color || SCENE_COLORS[0];
+  const swatches = h('div', { class: 'swatches' });
+  const paint = () => {
+    swatches.replaceChildren(...SCENE_COLORS.map((c) => h('button', {
+      class: `swatch ${c === color ? 'on' : ''}`,
+      style: { background: c },
+      'aria-label': `Colour ${c}`,
+      on: { click: () => { color = c; paint(); } },
+    })));
+  };
+  paint();
+  const duration = h('input', { class: 'input', type: 'number', min: '0', max: '120', step: '0.5', placeholder: 'global', value: scene.durationMs !== undefined ? scene.durationMs / 1000 : '' });
+  const easing = h('select', { class: 'input' }, h('option', { value: '', text: 'Use the global curve' }), ...state.easings.map((e) => h('option', { value: e.id, text: e.label })));
+  easing.value = scene.easing || '';
+
+  const rows = state.cameras.map((c) => {
+    const t = scene.cameras[c.id] || {};
+    const f = {
+      id: c.id,
+      on: h('input', { type: 'checkbox', checked: !!scene.cameras[c.id] }),
+      pan: h('input', { class: 'input', type: 'number', value: t.pan ?? '' }),
+      tilt: h('input', { class: 'input', type: 'number', value: t.tilt ?? '' }),
+      zoom: h('input', { class: 'input', type: 'number', value: t.zoom ?? '' }),
+      preset: h('input', { class: 'input', type: 'number', min: '0', max: '254', placeholder: '—', value: t.preset ?? '' }),
+    };
+    f.capture = h('button', {
+      class: 'btn small',
+      text: '📷 Capture',
+      title: 'Copy this camera\'s live position',
+      on: {
+        click: () => {
+          const live = app.state.cameras.find((x) => x.id === c.id)?.position;
+          if (!live) return toast(`${c.name} has not reported a position`, 'warn');
+          f.on.checked = true;
+          for (const a of ['pan', 'tilt', 'zoom']) f[a].value = live[a];
+          return undefined;
+        },
+      },
+    });
+    f.row = h('tr', {}, h('td', {}, h('label', { class: 'inline' }, f.on, c.name)), h('td', {}, f.pan), h('td', {}, f.tilt), h('td', {}, f.zoom), h('td', {}, f.preset), h('td', {}, f.capture));
+    return f;
+  });
+
+  const body = h('div', {},
+    h('div', { class: 'grid2' },
+      h('label', { class: 'field' }, h('span', { text: 'Name' }), name),
+      h('div', { class: 'field' }, h('span', { text: 'Colour' }), swatches),
+      h('label', { class: 'field' }, h('span', { text: 'Own duration in seconds (empty = global)' }), duration),
+      h('label', { class: 'field' }, h('span', { text: 'Own easing curve' }), easing)),
+    h('table', {},
+      h('thead', {}, h('tr', {}, ...['Camera', 'Pan', 'Tilt', 'Zoom', 'Preset', ''].map((t) => h('th', { text: t })))),
+      h('tbody', {}, ...rows.map((r) => r.row))),
+    h('p', { class: 'note', text: 'Values are raw VISCA units. A camera with only a preset number recalls that camera memory instead of moving smoothly. Unticked cameras are not touched by this scene.' }));
+
+  modal({
+    title: `Edit scene – ${scene.name}`,
+    wide: true,
+    body,
+    actions: [
+      { label: 'Delete', kind: 'danger', onClick: async () => { if (await call('deleteScene', { id: scene.id })) toast(`Deleted “${scene.name}”`, 'ok'); } },
+      { label: '◀', title: 'Move left', onClick: () => call('moveScene', { id: scene.id, delta: -1 }) },
+      { label: '▶', onClick: () => call('moveScene', { id: scene.id, delta: 1 }) },
+      { spacer: true },
+      { label: 'Cancel' },
+      {
+        label: 'Save',
+        kind: 'primary',
+        onClick: async () => {
+          const cameras = {};
+          for (const r of rows) {
+            if (!r.on.checked) continue;
+            const e = {};
+            for (const k of ['pan', 'tilt', 'zoom', 'preset']) if (num(r[k].value) !== undefined) e[k] = num(r[k].value);
+            if (Object.keys(e).length) cameras[r.id] = e;
+          }
+          const ok = await call('updateScene', {
+            id: scene.id,
+            name: name.value,
+            color,
+            durationMs: duration.value === '' ? null : Number(duration.value) * 1000,
+            easing: easing.value,
+            cameras,
+          });
+          if (!ok) return false;
+          toast('Scene saved to config.json', 'ok');
+          return true;
+        },
+      },
+    ],
+  });
+}
+
+// ------------------------------------------------------------------------------------------
+// Settings
+// ------------------------------------------------------------------------------------------
+
+export function openSettings(app) {
+  const st = app.state;
+  const raw = st.settings;
+  const body = h('div');
+  const tabs = h('div', { class: 'subtabs' });
+  const pages = {};
+
+  // ---- cameras ----
+  const camRows = h('tbody');
+  const protocolSelect = (value) => h('select', { class: 'input' }, ...st.protocols.map((p) => h('option', { value: p.id, text: p.label, selected: p.id === value })));
+  const addRow = (c) => {
+    const f = {
+      id: c.id,
+      name: h('input', { class: 'input', value: c.name || '' }),
+      ip: h('input', { class: 'input', value: c.ip || '', placeholder: '192.168.1.101' }),
+      protocol: protocolSelect(c.protocol || 'visca-udp'),
+      port: h('input', { class: 'input', type: 'number', value: c.port || '' }),
+      enabled: h('input', { type: 'checkbox', checked: c.enabled !== false }),
+      simulate: h('input', { type: 'checkbox', checked: !!c.simulate }),
+    };
+    f.protocol.addEventListener('change', () => {
+      f.port.value = st.protocols.find((p) => p.id === f.protocol.value).defaultPort;
+    });
+    const detect = h('button', {
+      class: 'btn small',
+      text: 'Detect',
+      title: 'Try the usual VISCA-over-IP ports and protocols on this IP',
+      on: {
+        click: async () => {
+          if (!f.ip.value) return toast('Enter the camera IP first', 'warn');
+          detect.disabled = true;
+          detect.textContent = '…';
+          const r = await call('probeCamera', { ip: f.ip.value });
+          detect.disabled = false;
+          detect.textContent = 'Detect';
+          if (!r) return undefined;
+          if (!r.found) return toast(`No VISCA answer from ${f.ip.value}. Check that VISCA over IP is enabled in the camera's web page.`, 'error', 8000);
+          f.protocol.value = r.found.protocol;
+          f.port.value = r.found.port;
+          return toast(`${f.ip.value} answers ${r.found.protocol} on port ${r.found.port}`, 'ok', 6000);
+        },
+      },
+    });
+    const tr = h('tr', {},
+      h('td', {}, f.name), h('td', {}, f.ip), h('td', {}, f.protocol), h('td', {}, f.port),
+      h('td', {}, f.enabled), h('td', {}, f.simulate), h('td', {}, detect),
+      h('td', {}, h('button', { class: 'btn small ghost', text: '✕', title: 'Remove camera', on: { click: () => { tr.remove(); camFields.delete(f); } } })));
+    camFields.add(f);
+    camRows.append(tr);
+  };
+  const camFields = new Set();
+  st.cameraSettings.forEach(addRow);
+  pages.Cameras = h('div', {},
+    h('table', {}, h('thead', {}, h('tr', {}, ...['Name', 'IP address', 'Protocol', 'Port', 'On', 'Sim', '', ''].map((t) => h('th', { text: t })))), camRows),
+    h('div', { class: 'row', style: { display: 'flex', gap: '8px', marginTop: '10px' } },
+      h('button', { class: 'btn small', text: '+ Add camera', on: { click: () => {
+        const ids = new Set([...camFields].map((f) => f.id));
+        let n = camFields.size + 1;
+        while (ids.has(`cam${n}`)) n++;
+        addRow({ id: `cam${n}`, name: `Cam ${n}`, protocol: 'visca-udp', port: 52381 });
+      } } })),
+    h('p', { class: 'note' }, 'Datavideo does not publish which VISCA-over-IP port the PTC-145T firmware uses – press “Detect” to find it. “Sim” replaces the camera with a built-in simulator.'),
+    st.simulateAll ? h('p', { class: 'note warn', text: 'The app was started with --simulate: every camera is simulated right now, whatever is ticked here.' }) : null);
+
+  // ---- API server ----
+  const srv = {
+    enabled: h('input', { type: 'checkbox', checked: raw.server.enabled }),
+    host: h('select', { class: 'input' }, h('option', { value: '127.0.0.1', text: 'This computer only (127.0.0.1)' }), h('option', { value: '0.0.0.0', text: 'Whole network (0.0.0.0) – Companion on another machine' })),
+    port: h('input', { class: 'input', type: 'number', value: raw.server.port }),
+    token: h('input', { class: 'input', value: raw.server.token, placeholder: 'optional' }),
+  };
+  srv.host.value = raw.server.host === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
+  pages['API server'] = h('div', { class: 'grid2' },
+    h('label', { class: 'inline' }, srv.enabled, 'Enable the Stream Deck / Companion API'),
+    h('div'),
+    h('label', { class: 'field' }, h('span', { text: 'Listen on' }), srv.host),
+    h('label', { class: 'field' }, h('span', { text: 'Port' }), srv.port),
+    h('label', { class: 'field' }, h('span', { text: 'Access token (required in every request when set)' }), srv.token),
+    h('p', { class: 'note', text: 'Opening the API to the whole network lets any device on it move the cameras – set a token if the network is shared.' }));
+
+  // ---- updates ----
+  const upd = {
+    repo: h('input', { class: 'input', value: raw.update.repo }),
+    channel: h('select', { class: 'input' }, h('option', { value: 'release', text: 'Latest GitHub release (recommended)' }), h('option', { value: 'main', text: 'Latest code on a branch' })),
+    branch: h('input', { class: 'input', value: raw.update.branch }),
+    token: h('input', { class: 'input', value: raw.update.token, placeholder: 'only for private repositories' }),
+  };
+  upd.channel.value = raw.update.channel;
+  pages.Updates = h('div', { class: 'grid2' },
+    h('label', { class: 'field' }, h('span', { text: 'GitHub repository (owner/name)' }), upd.repo),
+    h('label', { class: 'field' }, h('span', { text: 'Update from' }), upd.channel),
+    h('label', { class: 'field' }, h('span', { text: 'Branch' }), upd.branch),
+    h('label', { class: 'field' }, h('span', { text: 'GitHub token' }), upd.token));
+
+  // ---- motion ----
+  const sm = raw.smooth;
+  const mot = {
+    tickHz: h('input', { class: 'input', type: 'number', min: '2', max: '60', value: sm.tickHz }),
+    lookaheadMs: h('input', { class: 'input', type: 'number', min: '0', max: '1000', value: sm.lookaheadMs }),
+    speedHeadroom: h('input', { class: 'input', type: 'number', step: '0.05', min: '1', max: '4', value: sm.speedHeadroom }),
+    autoExtendDuration: h('input', { type: 'checkbox', checked: sm.autoExtendDuration }),
+  };
+  pages['Smooth-to-Point'] = h('div', { class: 'grid2' },
+    h('label', { class: 'field' }, h('span', { text: 'Updates per second sent to each camera (tickHz)' }), mot.tickHz),
+    h('label', { class: 'field' }, h('span', { text: 'Look-ahead on the path, ms' }), mot.lookaheadMs),
+    h('label', { class: 'field' }, h('span', { text: 'Speed headroom (×)' }), mot.speedHeadroom),
+    h('label', { class: 'inline' }, mot.autoExtendDuration, 'Lengthen moves the heads cannot physically follow'),
+    h('p', { class: 'note', text: 'Defaults suit most networks. If the log shows “command buffer full”, lower the update rate.' }));
+
+  const show = (name) => {
+    for (const b of tabs.children) b.classList.toggle('on', b.textContent === name);
+    body.replaceChildren(tabs, pages[name], h('p', { class: 'note' }, 'Saved to ', h('code', { text: st.configFile })));
+  };
+  for (const name of Object.keys(pages)) tabs.append(h('button', { class: 'btn small', text: name, on: { click: () => show(name) } }));
+  show('Cameras');
+
+  modal({
+    title: 'Settings',
+    wide: true,
+    body,
+    actions: [
+      { label: 'Show config.json', onClick: () => call('openConfigFolder'), keepOpen: true },
+      { label: 'Reload from disk', onClick: async () => { const r = await call('reloadConfig'); if (r) toast(r.warnings.length ? `Reloaded with ${r.warnings.length} warning(s) – see Log` : 'config.json reloaded', r.warnings.length ? 'warn' : 'ok'); } },
+      { spacer: true },
+      { label: 'Cancel' },
+      {
+        label: 'Save',
+        kind: 'primary',
+        onClick: async () => {
+          const cameras = [...camFields].map((f) => ({
+            id: f.id, name: f.name.value, ip: f.ip.value.trim(), protocol: f.protocol.value, port: num(f.port.value), enabled: f.enabled.checked, simulate: f.simulate.checked,
+          }));
+          const a = await call('updateCameras', { cameras });
+          if (!a) return false;
+          const b = await call('updateSettings', {
+            server: { enabled: srv.enabled.checked, host: srv.host.value, port: num(srv.port.value), token: srv.token.value },
+            update: { repo: upd.repo.value.trim(), channel: upd.channel.value, branch: upd.branch.value.trim(), token: upd.token.value },
+            smooth: { tickHz: num(mot.tickHz.value), lookaheadMs: num(mot.lookaheadMs.value), speedHeadroom: num(mot.speedHeadroom.value), autoExtendDuration: mot.autoExtendDuration.checked },
+          });
+          if (!b) return false;
+          const warnings = b.warnings || [];
+          toast(warnings.length ? `Saved. ${warnings[0]}` : 'Settings saved', warnings.length ? 'warn' : 'ok', 6000);
+          return true;
+        },
+      },
+    ],
+  });
+}
+
+// ------------------------------------------------------------------------------------------
+// Update
+// ------------------------------------------------------------------------------------------
+
+export function openUpdate(app) {
+  const msg = h('div', { class: 'note', text: 'Checking for updates…' });
+  const bar = h('div', { class: 'bar' }, h('div'));
+  const notes = h('div', { class: 'notes', hidden: true });
+  const install = h('button', { class: 'btn primary', text: 'Install & restart', hidden: true });
+  const page = h('button', { class: 'btn', text: 'Open release page', hidden: true });
+  const revert = h('button', { class: 'btn ghost', text: 'Go back to installed version', hidden: true });
+  let latest = null;
+
+  const body = h('div', {}, msg, bar, notes,
+    h('div', { class: 'row', style: { display: 'flex', gap: '8px' } }, install, page, h('div', { class: 'spacer', style: { flex: '1' } }), revert),
+    h('p', { class: 'note', text: 'The download replaces the application code (your config.json is kept) and restarts the app. Cameras are stopped first, so avoid updating during a live show.' }));
+
+  const render = (s) => {
+    if (!s) return;
+    msg.textContent = s.message || '';
+    bar.firstChild.style.width = `${Math.round((s.phase === 'downloading' ? s.progress : s.phase === 'installing' || s.phase === 'restarting' ? 1 : 0) * 100)}%`;
+    install.hidden = s.phase !== 'available';
+    page.hidden = !(s.latest?.url && ['available', 'needs-installer', 'up-to-date'].includes(s.phase));
+    revert.hidden = !s.runningUpdate;
+    if (s.latest) {
+      latest = s.latest;
+      notes.hidden = !s.latest.notes;
+      notes.textContent = s.latest.notes ? `${s.latest.version} (${s.latest.source})\n\n${s.latest.notes}` : '';
+    }
+  };
+  install.addEventListener('click', async () => {
+    install.disabled = true;
+    await call('installUpdate');
+    install.disabled = false;
+  });
+  page.addEventListener('click', () => latest && call('openExternal', { url: latest.url }));
+  revert.addEventListener('click', () => call('revertUpdate'));
+
+  const stop = app.onUpdateStatus(render);
+  modal({ title: 'Update', body, onClose: stop });
+  render(app.state.update);
+  call('checkUpdate').then((r) => {
+    if (r && !r.available) toast(`Up to date (${r.current})`, 'ok');
+  });
+}

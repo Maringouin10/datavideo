@@ -247,3 +247,17 @@ test('settings tokens are never exposed in state; masked values are not written 
     await ctl.shutdown();
   }
 });
+
+test('--simulate is a runtime override only: settings still show (and save) the configured values', async () => {
+  const { ctl, file } = await makeController(shipped); // makeController uses forceSimulate: true
+  try {
+    const st = ctl.getState();
+    assert.ok(st.cameras.every((c) => c.simulate), 'running simulated');
+    assert.ok(st.cameraSettings.every((c) => c.simulate === false), 'but config.json says real cameras');
+    ctl.dispatch('updateCameras', { cameras: st.cameraSettings });
+    const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.ok(disk.cameras.every((c) => c.simulate === false), 'saving settings did not persist the override');
+  } finally {
+    await ctl.shutdown();
+  }
+});

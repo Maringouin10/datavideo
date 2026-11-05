@@ -29,9 +29,9 @@ const { MessageSplitter } = require('./commands');
 const framing = require('./framing');
 
 const PROTOCOLS = Object.freeze({
-  'visca-udp': { transport: 'udp', framing: 'sony', defaultPort: 52381, label: 'VISCA over IP – UDP, Sony header' },
-  'visca-udp-raw': { transport: 'udp', framing: 'raw', defaultPort: 1259, label: 'VISCA – raw UDP' },
-  'visca-tcp': { transport: 'tcp', framing: 'raw', defaultPort: 5678, label: 'VISCA – raw TCP' },
+  'visca-udp': { transport: 'udp', framing: 'sony', defaultPort: 52381, label: 'UDP · VISCA over IP (Sony)' },
+  'visca-udp-raw': { transport: 'udp', framing: 'raw', defaultPort: 1259, label: 'UDP · raw VISCA' },
+  'visca-tcp': { transport: 'tcp', framing: 'raw', defaultPort: 5678, label: 'TCP · raw VISCA' },
 });
 
 class BaseTransport extends EventEmitter {

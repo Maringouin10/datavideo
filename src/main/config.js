@@ -49,7 +49,7 @@ const DEFAULTS = Object.freeze({
     fallbackTiltSpeedIndex: 8,
   },
   polling: { intervalMs: 300 },
-  update: { repo: 'maringouin10/datavideo', channel: 'release', branch: 'main', fallbackToBranch: true, token: '' },
+  update: { repo: 'maringouin10/datavideo', channel: 'release', branch: 'main', fallbackToBranch: true, token: '', apiBase: 'https://api.github.com' },
   cameras: [],
   scenes: [],
 });
@@ -140,6 +140,8 @@ function normalizeConfig(raw) {
   cfg.update.branch = String(cfg.update.branch || 'main').trim();
   cfg.update.token = String(cfg.update.token || '');
   cfg.update.fallbackToBranch = cfg.update.fallbackToBranch !== false;
+  // GitHub Enterprise: https://<host>/api/v3
+  cfg.update.apiBase = /^https?:\/\/[^\s]+$/.test(cfg.update.apiBase || '') ? cfg.update.apiBase.replace(/\/+$/, '') : 'https://api.github.com';
 
   // ---- cameras
   const camIds = new Set();

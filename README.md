@@ -1,0 +1,163 @@
+# PTZ Director
+
+Multi-camera control panel for **Datavideo PTC-145T** PTZ cameras (VISCA over IP), for macOS and Windows.
+
+- **Scenes** – one button moves *every* camera of a scene at once ("Full View", "Wide Shot", "Host Focus", …).
+- **Smooth-to-Point** – pan, tilt and zoom start together, follow one easing curve and arrive at the same instant, on every camera of the scene.
+- **Stream Deck / Bitfocus Companion** – built-in HTTP + WebSocket server; every scene and every Smooth-to-Point move is one URL.
+- **Update button** – checks a GitHub repository (latest release or the `main` branch), downloads the new version, installs it and restarts.
+- Dark UI, joystick per camera, "save current positions into a scene", simulator for working without cameras.
+
+![Scene recall in progress: all three cameras heading to their targets](docs/screenshot.png)
+
+---
+
+## Quick start (run from source)
+
+You need **Node.js 20 or newer** (<https://nodejs.org>, the LTS installer is fine) and Git.
+
+```bash
+git clone https://github.com/maringouin10/datavideo.git
+```
+
+```bash
+cd datavideo
+```
+
+```bash
+npm install
+```
+
+```bash
+npm start
+```
+
+No cameras at hand? Start with simulated cameras:
+
+```bash
+npm run start:sim
+```
+
+Commands are identical on macOS (Terminal) and Windows (PowerShell or Command Prompt).
+
+### First steps
+
+1. **Settings → Cameras**: enter each camera's IP address and press **Detect**. Detect tries the usual VISCA-over-IP variants (UDP 52381 with Sony header, TCP 5678, UDP 1259, port 5002) and fills in the one that answers. Make sure *VISCA over IP* is enabled in the camera's web page.
+2. Point the cameras with the joystick on each card (or the camera remote).
+3. **Edit scenes → 📷 Save positions** on a scene stores where every camera is now. **+ New scene** creates one from the current positions.
+4. Click a scene (or press its number key **1–9**). **Esc** stops every camera.
+
+## Build installers
+
+Installers are built with electron-builder. Build each platform on that platform:
+
+| Platform | Command | Output (in `dist/`) |
+|---|---|---|
+| macOS (Intel + Apple Silicon) | `npm run dist:mac` | `.dmg` and `.zip` |
+| Windows (x64) | `npm run dist:win` | NSIS installer `.exe` and a portable `.exe` |
+
+The builds are **not code-signed** (that needs an Apple Developer ID / a Windows code-signing certificate):
+
+- **macOS**: the first time, right-click the app → *Open* → *Open*. If macOS says the app "is damaged", run `xattr -cr "/Applications/PTZ Director.app"` once.
+- **Windows**: SmartScreen shows "Windows protected your PC" → *More info* → *Run anyway*.
+
+## Configuration – `config.json`
+
+| Running from… | `config.json` used |
+|---|---|
+| source (`npm start`) | `config.json` in the project folder |
+| installed app | macOS `~/Library/Application Support/PTZ Director/config.json`, Windows `%APPDATA%\PTZ Director\config.json` (created from the bundled default on first start) |
+| anywhere | set the `PTZ_CONFIG` environment variable to a path to override |
+
+**File → Show config.json** opens its folder. Most settings can also be changed in the app (**Settings**), and scene positions are saved by the app. A minimal example:
+
+```json
+{
+  "cameras": [
+    { "id": "cam1", "name": "Cam 1", "ip": "192.168.1.101", "protocol": "visca-udp", "port": 52381 }
+  ],
+  "scenes": [
+    {
+      "id": "full", "name": "Full View", "color": "#38bdf8", "durationMs": 5000, "easing": "easeInOutCubic",
+      "cameras": { "cam1": { "pan": 0, "tilt": 100, "zoom": 0 } }
+    }
+  ]
+}
+```
+
+Positions are raw VISCA values (pan ±2448 ≈ ±170°, tilt −432…1296 ≈ −30°…+90°, zoom 0 = wide … 16384 = tele by default). The scene coordinates in the shipped `config.json` are **examples** – store your real framings with *Save positions*. Every key is documented in [docs/CONFIG.md](docs/CONFIG.md). Mistakes in the file never crash the app; they are listed in a yellow banner and in the Log tab.
+
+## Stream Deck / Bitfocus Companion
+
+The app runs a local server (default `http://127.0.0.1:9000`). Every action is a plain GET URL:
+
+| Button | URL |
+|---|---|
+| Recall a scene | `GET /api/scene/full` |
+| Scene with custom timing | `GET /api/scene/wide?duration=8&easing=easeInOutSine` |
+| Smooth-to-Point to coordinates | `GET /api/smooth?cam=cam1&pan=0&tilt=60&zoom=4000&duration=5` |
+| Several cameras, synchronized | `POST /api/smooth` with `{"moves":[{"camera":"cam1","pan":0,…},…]}` |
+| Stop everything | `GET /api/stop` |
+
+The **Stream Deck / API** tab in the app lists the exact URL for every scene and camera with *Copy* and *Test* buttons. Step-by-step setup for Companion and the Elgato Stream Deck app: **[docs/STREAMDECK.md](docs/STREAMDECK.md)**.
+
+## Smooth-to-Point
+
+A normal PTZ "go to" command lets each axis run at its own speed, so pan, tilt and zoom finish one after the other. Smooth-to-Point instead moves the point (pan, tilt, zoom) along one straight line with one eased progress value shared by every axis of every camera, and steers each head along that path several times per second, using position feedback. How it works and how it was measured: **[docs/SMOOTH-TO-POINT.md](docs/SMOOTH-TO-POINT.md)**.
+
+Measured against three simulated heads (`node tools/sync-report.js`):
+
+| method | worst gap between axes during the move | spread of arrival times |
+|---|---|---|
+| ordinary "go to" commands | 83 % of travel | 2.65 s |
+| Smooth-to-Point (4 s) | 8 % | 0.06 s |
+
+## Updates
+
+**Update** (top right) checks the repository in `config.json → update.repo` (default `maringouin10/datavideo`):
+
+- `"channel": "release"` (default) – the latest **GitHub Release**. Falls back to the branch if the repository has no releases yet.
+- `"channel": "main"` – the `version` in `package.json` on `update.branch` (default `main`).
+
+When a newer version exists it downloads the source archive, verifies it, installs it next to your settings (your `config.json` is never touched), stops the cameras and restarts the app. If a downloaded version fails to start twice in a row, the app automatically goes back to the installed version. **Update → Go back to installed version** does that manually.
+
+The application code is updated, not the Electron runtime: replacing signed program files needs admin rights and breaks code signatures. If a future version needs a new runtime (`ptzDirector.shellLevel` in `package.json`), the dialog says so and links to the release page for the new installer. Private repository? Put a read-only token in `update.token`.
+
+**Publishing a new version:** bump `version` in `package.json`, commit, then create a GitHub Release with tag `vX.Y.Z` (e.g. `gh release create v1.0.1 --generate-notes`). Optionally attach the installers from `npm run dist:mac` / `dist:win` for new users.
+
+## Development
+
+```bash
+npm test
+```
+
+runs 89 tests (VISCA encoding, transports over real sockets, the motion engine against simulated heads, API, updater with a mock GitHub, config). Useful tools:
+
+| Command | What it does |
+|---|---|
+| `npm run fake-camera -- --port 52381` | a pretend PTZ camera on the network (`--protocol visca-tcp`, `--verbose`) |
+| `npm run probe -- 192.168.1.101` | detect which VISCA-over-IP variant a camera speaks |
+| `node tools/sync-report.js` | measure axis synchronisation, naive vs Smooth-to-Point |
+
+```
+main.js, bootstrap.js     installed shell: picks bundled or downloaded code (never auto-updated)
+src/main/visca/           VISCA commands, Sony VISCA-over-IP framing, UDP/TCP transports
+src/main/camera/          Camera (polling, jog with dead-man stop), protocol probe
+src/main/motion/          easing curves, trajectory maths, Smooth-to-Point engine
+src/main/api/             HTTP + WebSocket server for Stream Deck / Companion
+src/main/updater/         GitHub check, download, safe tar.gz extraction
+src/main/controller.js    every user action, shared by the UI and the API
+src/main/sim/             virtual PTZ camera (simulation mode, tests, fake-camera)
+src/renderer/             the UI (plain HTML/CSS/JS, no build step)
+```
+
+The app has **no runtime npm dependencies** (only Electron), which is what makes in-place code updates safe.
+
+## Things to check on real cameras
+
+These could not be verified without a PTC-145T on the bench. They are all configurable:
+
+- **VISCA-over-IP port/variant.** Datavideo lists "VISCA over IP" for the PTC-145T but does not publish the port. Use **Detect**.
+- **Position scale.** The defaults assume the common VISCA scale (14.4 units per degree, zoom 0–16384). If the degree read-out looks wrong, adjust `motion.panUnitsPerDegree` / `limits`.
+- **Speed curve.** The mapping from VISCA speed index to °/s is modelled (Datavideo specifies 0.1–60 °/s pan, 0.1–30 °/s tilt). Closed-loop tracking corrects for modest errors. If moves lag or overshoot, see the tuning section in [docs/SMOOTH-TO-POINT.md](docs/SMOOTH-TO-POINT.md).
+- **DVIP** (Datavideo's own IP protocol) is **not** implemented: its specification is only distributed as a Datavideo PDF that could not be obtained. The camera's VISCA over IP is used instead. A DVIP transport can be added next to `src/main/visca/transport.js` if needed.

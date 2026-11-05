@@ -38,6 +38,7 @@
     },
     "files": [
       "main.js",
+      "bootstrap.js",
       "package.json",
       "config.json",
       "src/**/*",

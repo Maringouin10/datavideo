@@ -111,6 +111,12 @@ class MotionEngine extends EventEmitter {
     return this.moves.has(cameraId);
   }
 
+  /** Final destination of a camera's running move (all axes), or null. */
+  targetOf(cameraId) {
+    const move = this.moves.get(cameraId);
+    return move ? { ...move.trajectory.start, ...move.trajectory.end } : null;
+  }
+
   // ----- set-up -------------------------------------------------------------------------------
 
   async _start(targets, opts) {

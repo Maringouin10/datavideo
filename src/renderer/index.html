@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>PTZ Director</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true"></div>
+        <div>
+          <div class="brand-name">PTZ Director</div>
+          <div class="brand-sub" id="version">—</div>
+        </div>
+      </div>
+      <div class="topbar-status" id="status-chips"></div>
+      <div class="topbar-actions">
+        <button class="btn ghost" id="btn-update" title="Check GitHub for a newer version">
+          <span class="icon">⟳</span> Update
+        </button>
+        <button class="btn ghost" id="btn-settings" title="Cameras, API server, updates">
+          <span class="icon">⚙</span> Settings
+        </button>
+      </div>
+    </header>
+
+    <div id="banner" class="banner" hidden></div>
+
+    <main class="layout">
+      <section class="panel scenes-panel" id="scenes"></section>
+      <section class="cameras" id="cameras"></section>
+      <section class="panel bottom-panel" id="bottom"></section>
+    </main>
+
+    <div id="modal-root"></div>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

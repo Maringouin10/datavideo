@@ -205,13 +205,15 @@ class Controller extends EventEmitter {
       configFile: this.store.file,
       configWarnings: this.store.warnings,
       simulateAll: this.forceSimulate,
-      cameras: [...this.cameras.values()].map((c) => ({ ...c.snapshot(), moving: this.engine.isMoving(c.id) })),
+      cameras: [...this.cameras.values()].map((c) => ({ ...c.snapshot(), moving: this.engine.isMoving(c.id), target: this.engine.targetOf(c.id) })),
       scenes: this.config.scenes,
       activeSceneId: this.activeSceneId,
       motion,
       transition: this.transition,
       easings: listEasings(),
       protocols: Object.entries(PROTOCOLS).map(([id, p]) => ({ id, label: p.label, defaultPort: p.defaultPort })),
+      // What config.json says (not the runtime --simulate override) – the Settings dialog edits this.
+      cameraSettings: this.config.cameras.map((c) => ({ id: c.id, name: c.name, ip: c.ip, protocol: c.protocol, port: c.port, enabled: c.enabled, simulate: c.simulate })),
       settings: {
         server: { ...this.config.server, token: this.config.server.token ? '••••••' : '' },
         update: { ...this.config.update, token: this.config.update.token ? '••••••' : '' },

@@ -1,0 +1,218 @@
+'use strict';
+
+/**
+ * Application main process. Started by main.js (the bootstrap) through `start(ctx)`.
+ *
+ * Wires together:
+ *   ConfigStore  (config.json)
+ *   Controller   (cameras + Smooth-to-Point engine + every user action)
+ *   ApiServer    (HTTP/WebSocket for Stream Deck / Companion)
+ *   Updater      ("Update" button)
+ *   BrowserWindow + IPC for the UI in src/renderer
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { app, BrowserWindow, ipcMain, shell, Menu, clipboard, net } = require('electron');
+const { Logger } = require('./logger');
+const { ConfigStore } = require('./config');
+const { Controller } = require('./controller');
+const { ApiServer } = require('./api/http-server');
+const { endpointCatalog } = require('./api/routes');
+const { Updater } = require('./updater/updater');
+
+/**
+ * @param {{appRoot:string, bundledRoot:string, userDataDir:string, overlay:object|null,
+ *          bootReason:string, bootstrap:object}} ctx
+ */
+function start(ctx) {
+  if (!app.requestSingleInstanceLock()) {
+    // a second copy would fight the first one for the API port and the cameras
+    app.quit();
+    return;
+  }
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(ctx.appRoot, 'package.json'), 'utf8'));
+  const logger = new Logger();
+  const log = logger.scope('app');
+  const simulate = process.argv.includes('--simulate') || process.env.PTZ_SIMULATE === '1';
+
+  // Where config.json lives:
+  //   PTZ_CONFIG env var          explicit override
+  //   packaged app                <userData>/config.json (copied from the bundled default on first run)
+  //   running from source         <project>/config.json
+  const configFile =
+    process.env.PTZ_CONFIG ||
+    (app.isPackaged ? path.join(ctx.userDataDir, 'config.json') : path.join(ctx.bundledRoot, 'config.json'));
+  const store = new ConfigStore(configFile, path.join(ctx.bundledRoot, 'config.json'));
+  store.load();
+
+  const appInfo = {
+    name: pkg.productName || 'PTZ Director',
+    version: pkg.version,
+    installedVersion: app.getVersion(),
+    runningUpdate: ctx.overlay ? ctx.overlay.version : null,
+    bootReason: ctx.bootReason,
+    platform: process.platform,
+    packaged: app.isPackaged,
+  };
+
+  let win = null;
+  const send = (type, data) => {
+    if (win && !win.isDestroyed()) win.webContents.send('ptz:event', { type, data });
+  };
+
+  const relaunch = () => {
+    app.relaunch();
+    app.exit(0);
+  };
+
+  const updater = new Updater({
+    currentVersion: pkg.version,
+    getConfig: () => store.config,
+    userDataDir: ctx.userDataDir,
+    bootstrap: ctx.bootstrap,
+    fetchImpl: (url, init) => net.fetch(url, init), // Chromium network stack: honours system proxies
+    relaunch,
+    logger,
+    overlay: ctx.overlay,
+  });
+
+  let api = null;
+  const controller = new Controller({
+    configStore: store,
+    logger,
+    appInfo,
+    forceSimulate: simulate,
+    hooks: {
+      serverStatus: () => api?.status() || null,
+      updateStatus: () => updater.status(),
+      checkUpdate: () => updater.check(),
+      installUpdate: () => updater.install(),
+      revertUpdate: () => updater.revert(),
+      openConfigFolder: () => {
+        shell.showItemInFolder(store.file);
+        return { file: store.file };
+      },
+    },
+  });
+  api = new ApiServer({ controller, getConfig: () => store.config, logger });
+
+  controller.on('state', (s) => send('state', s));
+  logger.on('entry', (e) => send('log', e));
+  updater.on('status', (s) => {
+    send('update', s);
+    controller.markDirty();
+  });
+
+  // Restart the API server only when its own settings changed.
+  let serverKey = JSON.stringify(store.config.server);
+  store.on('change', () => {
+    const next = JSON.stringify(store.config.server);
+    if (next !== serverKey) {
+      serverKey = next;
+      api.start().then(() => controller.markDirty());
+    }
+  });
+
+  // ---- IPC: the renderer can only call controller actions and three UI helpers ----
+  ipcMain.handle('ptz:invoke', async (event, action, params) => {
+    if (!win || event.sender !== win.webContents) return { ok: false, error: 'unknown sender' };
+    try {
+      if (action === 'getEndpoints') {
+        const st = api.status();
+        return { ok: true, result: { baseUrl: st.baseUrl, groups: st.baseUrl ? endpointCatalog(controller.getState(), st.baseUrl, store.config.server.token) : [] } };
+      }
+      if (action === 'copyText') {
+        clipboard.writeText(String(params?.text ?? ''));
+        return { ok: true, result: true };
+      }
+      if (action === 'openExternal') {
+        const url = String(params?.url || '');
+        if (!/^https:\/\/github\.com\//.test(url)) throw new Error('only GitHub links can be opened');
+        await shell.openExternal(url);
+        return { ok: true, result: true };
+      }
+      return { ok: true, result: await controller.dispatch(action, params || {}) };
+    } catch (e) {
+      return { ok: false, error: e.message, status: e.status };
+    }
+  });
+
+  const createWindow = () => {
+    win = new BrowserWindow({
+      width: 1440,
+      height: 920,
+      minWidth: 1100,
+      minHeight: 720,
+      title: appInfo.name,
+      backgroundColor: '#0a0f1c',
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, '..', 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: false,
+      },
+    });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (e) => e.preventDefault());
+    win.once('ready-to-show', () => {
+      win.show();
+      // The new code started fine: tell the bootstrap so the crash-loop guard resets.
+      setTimeout(() => ctx.bootstrap.markHealthy(ctx.userDataDir), 3000);
+    });
+    win.on('closed', () => {
+      win = null;
+    });
+    win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  };
+
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
+      {
+        label: 'File',
+        submenu: [
+          { label: 'Show config.json', click: () => shell.showItemInFolder(store.file) },
+          { label: 'Reload config.json', accelerator: 'CmdOrCtrl+R', click: () => store.load() },
+          { type: 'separator' },
+          process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' },
+        ],
+      },
+      { role: 'editMenu' },
+      { label: 'View', submenu: [{ role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
+      { role: 'windowMenu' },
+    ]),
+  );
+
+  app.on('second-instance', () => {
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    log.info(`${appInfo.name} ${pkg.version}${ctx.overlay ? ' (downloaded update)' : ''} – config: ${store.file}${simulate ? ' – SIMULATION MODE' : ''}`);
+    await controller.init();
+    await api.start();
+    createWindow();
+    app.on('activate', () => {
+      if (!BrowserWindow.getAllWindows().length) createWindow();
+    });
+  });
+
+  app.on('window-all-closed', () => app.quit());
+
+  let quitting = false;
+  app.on('before-quit', (e) => {
+    if (quitting) return;
+    quitting = true;
+    e.preventDefault();
+    Promise.allSettled([api.stop(), controller.shutdown()]).finally(() => app.exit(0));
+  });
+}
+
+module.exports = { start };

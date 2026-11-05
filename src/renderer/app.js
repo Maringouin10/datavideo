@@ -1,0 +1,94 @@
+// UI entry point: receives state from the main process and lets each view patch the DOM.
+
+import { h, call, toast } from './lib/dom.js';
+import { createScenes } from './views/scenes.js';
+import { createCameras } from './views/cameras.js';
+import { createBottom } from './views/bottom.js';
+import { openSettings, openUpdate } from './views/dialogs.js';
+
+const updateListeners = new Set();
+
+const app = {
+  state: null,
+  recallScene: async (id) => {
+    const r = await call('recallScene', { id });
+    if (!r) return;
+    const warnings = r.cameras.flatMap((c) => c.warnings.map((w) => `${c.camera}: ${w}`));
+    if (r.extended) toast(`Lengthened to ${(r.durationMs / 1000).toFixed(1)} s so ${r.limitedBy} can keep up`, 'warn');
+    if (warnings.length) toast(warnings.join(' · '), 'warn', 7000);
+  },
+  stopAll: () => call('stop', {}).then((r) => r && toast('All cameras stopped', 'ok', 1500)),
+  focusSmooth: (id) => bottom.focusSmooth(id),
+  onUpdateStatus(fn) {
+    updateListeners.add(fn);
+    return () => updateListeners.delete(fn);
+  },
+};
+
+const scenes = createScenes(document.getElementById('scenes'), app);
+const cameras = createCameras(document.getElementById('cameras'), app);
+const bottom = createBottom(document.getElementById('bottom'), app);
+const chips = document.getElementById('status-chips');
+const banner = document.getElementById('banner');
+
+function chip(dotClass, label, value, title) {
+  return h('span', { class: 'chip', title }, h('span', { class: `dot ${dotClass}` }), label, value !== undefined ? h('b', { text: value }) : null);
+}
+
+function renderChrome(state) {
+  document.getElementById('version').textContent = `v${state.app.version}${state.app.runningUpdate ? ' · updated' : ''}${state.simulateAll ? ' · simulation' : ''}`;
+  const online = state.cameras.filter((c) => c.online).length;
+  const enabled = state.cameras.filter((c) => c.enabled).length;
+  const srv = state.server;
+  chips.replaceChildren(...[
+    chip(online === enabled && enabled ? 'ok' : online ? 'warn' : 'bad', 'Cameras', `${online}/${enabled}`, 'Cameras answering position requests'),
+    srv
+      ? chip(srv.listening ? 'ok' : srv.enabled ? 'bad' : '', 'Stream Deck API', srv.listening ? `:${srv.port}${srv.lanAccess ? ' (LAN)' : ''}` : srv.enabled ? 'error' : 'off', srv.error || srv.baseUrl || '')
+      : null,
+    state.motion.running ? chip('sim', 'Moving', `${Math.round(state.motion.progress * 100)}%`, state.motion.label) : null,
+  ].filter(Boolean)); // replaceChildren(null) would print the text "null"
+  const problems = state.configWarnings || [];
+  banner.hidden = !problems.length;
+  if (problems.length) {
+    banner.replaceChildren(
+      h('span', { text: '⚠' }),
+      h('span', { class: 'grow', text: `config.json: ${problems[0]}${problems.length > 1 ? ` (+${problems.length - 1} more in the Log)` : ''}` }),
+      h('button', { class: 'btn small', text: 'Open settings', on: { click: () => openSettings(app) } }),
+    );
+  }
+}
+
+let frame = 0;
+function render(state) {
+  app.state = state;
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(() => {
+    renderChrome(state);
+    scenes.update(state);
+    cameras.update(state);
+    bottom.update(state);
+  });
+}
+
+window.ptz.on((msg) => {
+  if (msg.type === 'state') render(msg.data);
+  else if (msg.type === 'log') bottom.log.add(msg.data);
+  else if (msg.type === 'update') for (const fn of updateListeners) fn(msg.data);
+});
+
+document.getElementById('btn-settings').addEventListener('click', () => app.state && openSettings(app));
+document.getElementById('btn-update').addEventListener('click', () => app.state && openUpdate(app));
+
+// Keyboard: 1-9 recall scenes, Esc stops everything (unless typing or a dialog is open).
+document.addEventListener('keydown', (e) => {
+  if (!app.state || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '')) return;
+  if (document.querySelector('.modal-backdrop')) return;
+  if (e.key === 'Escape') app.stopAll();
+  else if (/^[1-9]$/.test(e.key)) {
+    const scene = app.state.scenes[Number(e.key) - 1];
+    if (scene) app.recallScene(scene.id);
+  }
+});
+
+call('getState').then((s) => s && render(s));
