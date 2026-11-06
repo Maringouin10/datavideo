@@ -5,6 +5,21 @@ const assert = require('node:assert/strict');
 const dgram = require('node:dgram');
 const { findCameras, localNetworks, parseProbeMatch } = require('../src/main/camera/discovery');
 const { startViscaServer } = require('../src/main/sim/server');
+const net = require('node:net');
+
+// These tests place fake cameras on 127.0.0.2 … 127.0.0.9. Linux has the whole 127/8 range;
+// macOS only has 127.0.0.1 unless aliases are added (the CI does: ifconfig lo0 alias 127.0.0.N).
+const loopbackAliases = (() => {
+  try {
+    const { execFileSync } = require('node:child_process');
+    execFileSync(process.execPath, ['-e', `const s=require('net').createServer().listen(0,'127.0.0.8',()=>s.close())`], { stdio: 'pipe', timeout: 5000 });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+const needsAliases = loopbackAliases ? {} : { skip: 'needs loopback aliases 127.0.0.2-9 (macOS: sudo ifconfig lo0 alias 127.0.0.N up)' };
+void net;
 
 const PROBE_MATCH = `<?xml version="1.0"?><SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery">
 <SOAP-ENV:Body><d:ProbeMatches><d:ProbeMatch>
@@ -36,7 +51,7 @@ test('localNetworks: one /24 per interface, without our own address, loopback an
   assert.equal(nets[0].hosts.at(-1), '192.168.1.254');
 });
 
-test('findCameras: finds VISCA cameras on each protocol, merges ONVIF names, ignores silent hosts', async () => {
+test('findCameras: finds VISCA cameras on each protocol, merges ONVIF names, ignores silent hosts', needsAliases, async () => {
   const servers = await Promise.all([
     startViscaServer({ protocol: 'visca-udp', host: '127.0.0.2', port: 52381 }),
     startViscaServer({ protocol: 'visca-udp-raw', host: '127.0.0.3', port: 1259 }),
@@ -91,7 +106,7 @@ function fakeDatavideoHttp(host, port, { viscaPort = 1259 } = {}) {
   return new Promise((r) => srv.listen(port, host, () => r(srv)));
 }
 
-test('queryDatavideo reads model, VISCA port and RTSP address (secondary stream for the preview)', async () => {
+test('queryDatavideo reads model, VISCA port and RTSP address (secondary stream for the preview)', needsAliases, async () => {
   const srv = await fakeDatavideoHttp('127.0.0.7', 8081);
   try {
     assert.deepEqual(await queryDatavideo('127.0.0.7', { port: 8081 }), {
@@ -107,7 +122,7 @@ test('queryDatavideo reads model, VISCA port and RTSP address (secondary stream 
   }
 });
 
-test('findCameras: an ONVIF-only Datavideo camera is fully configured from its own API (VISCA on TCP 1259)', async () => {
+test('findCameras: an ONVIF-only Datavideo camera is fully configured from its own API (VISCA on TCP 1259)', needsAliases, async () => {
   const visca = await startViscaServer({ protocol: 'visca-tcp', host: '127.0.0.8', port: 1259 });
   const web = await fakeDatavideoHttp('127.0.0.8', 8081);
   const onvif = dgram.createSocket('udp4');

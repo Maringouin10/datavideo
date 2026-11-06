@@ -157,7 +157,9 @@ test('visca-udp: plain VISCA replies (no 8-byte header) are accepted, other data
   assert.deepEqual(ignored, ['from 192.168.8.200:52381 (expected 192.168.8.164)', 'not a VISCA reply']);
 });
 
-test('replies sent to a FIXED port on the controller (not the source port) are received too', async () => {
+// needs 127.0.0.6: present on Linux; on macOS only after `sudo ifconfig lo0 alias 127.0.0.6 up` (done in CI)
+const hasAlias6 = require('node:os').platform() !== 'darwin' || Object.values(require('node:os').networkInterfaces()).flat().some((a) => a && a.address === '127.0.0.6');
+test('replies sent to a FIXED port on the controller (not the source port) are received too', hasAlias6 ? {} : { skip: 'needs loopback alias 127.0.0.6' }, async () => {
   const dgram = require('node:dgram');
   // a camera that answers every message by sending to port 40102 of the sender
   const cam = dgram.createSocket('udp4');
