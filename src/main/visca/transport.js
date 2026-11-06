@@ -50,11 +50,55 @@ class BaseTransport extends EventEmitter {
 
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Some cameras send their replies to a FIXED port on the controller (the same number as their
+ * own VISCA port) instead of back to the port the command came from. So every UDP transport
+ * also listens on that fixed port. One socket per port is shared by all cameras and replies
+ * are handed to the camera they come from (by source address).
+ */
+const fixedPortListeners = new Map(); // port -> {socket, subscribers:Set<UdpTransport>, failed}
+
+function listenFixedPort(port, transport) {
+  let l = fixedPortListeners.get(port);
+  if (!l) {
+    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    l = { socket, subscribers: new Set(), failed: null };
+    fixedPortListeners.set(port, l);
+    socket.on('message', (data, rinfo) => {
+      for (const t of l.subscribers) if (t.remoteAddress === rinfo.address) t._onDatagram(data, rinfo);
+    });
+    socket.on('error', (err) => {
+      l.failed = err.message;
+      for (const t of l.subscribers) t.emit('note', `cannot also listen on UDP port ${port} (${err.code || err.message}) – only direct replies are received`);
+      try {
+        socket.close();
+      } catch {
+        /* not open */
+      }
+      fixedPortListeners.delete(port);
+    });
+    socket.bind(port);
+  }
+  l.subscribers.add(transport);
+  return () => {
+    l.subscribers.delete(transport);
+    if (!l.subscribers.size && fixedPortListeners.get(port) === l) {
+      fixedPortListeners.delete(port);
+      try {
+        l.socket.close();
+      } catch {
+        /* already closed */
+      }
+    }
+  };
+}
+
 class UdpTransport extends BaseTransport {
   /** @param {{host:string, port:number, framing:'sony'|'raw'}} opts */
   constructor(opts) {
     super(opts);
     this.framing = opts.framing;
+    this.replyPort = opts.replyPort; // undefined = same as the camera's port, 0 = disabled
     this.splitter = new MessageSplitter();
     this.socket = null;
     this.remoteAddress = null;
@@ -79,6 +123,8 @@ class UdpTransport extends BaseTransport {
     });
 
     this.isOpen = true;
+    // replyPort: where a camera that ignores the source port sends its replies (default: its own port)
+    if (this.replyPort !== 0) this.unlistenFixed = listenFixedPort(this.replyPort || this.port, this);
     if (this.framing === 'sony') {
       // Ask the camera to forget old sequence numbers; our real traffic then starts at 1.
       this._write(framing.encodeFrame(framing.PAYLOAD_TYPE.CONTROL_COMMAND, 0, framing.RESET_SEQUENCE_PAYLOAD));
@@ -105,23 +151,45 @@ class UdpTransport extends BaseTransport {
   }
 
   _onDatagram(data, rinfo) {
-    if (rinfo.address !== this.remoteAddress) return; // ignore strangers
-    if (this.framing === 'sony') {
-      for (const frame of framing.decodeFrames(data)) {
-        if (frame.type === framing.PAYLOAD_TYPE.VISCA_REPLY) {
-          for (const msg of new MessageSplitter().push(frame.payload)) this.emit('message', msg);
-        }
-        // CONTROL_REPLY (answer to the sequence reset) needs no handling.
-      }
-    } else {
-      for (const msg of this.splitter.push(data)) this.emit('message', msg);
+    if (rinfo.address !== this.remoteAddress) {
+      // something answered from another address (a camera with two network ports, NAT, …):
+      // never act on it, but make it visible for diagnosis
+      this.emit('ignored', data, `from ${rinfo.address}:${rinfo.port} (expected ${this.remoteAddress})`);
+      return;
     }
+    if (this.framing === 'sony') {
+      const frames = framing.decodeFrames(data);
+      const known = frames.filter((f) => Object.values(framing.PAYLOAD_TYPE).includes(f.type));
+      if (known.length) {
+        for (const frame of known) {
+          if (frame.type === framing.PAYLOAD_TYPE.VISCA_REPLY) {
+            for (const msg of new MessageSplitter().push(frame.payload)) this.emit('message', msg);
+          }
+          // CONTROL_REPLY (answer to the sequence reset) needs no handling.
+        }
+        return;
+      }
+      // Some cameras accept Sony-framed commands but answer with plain VISCA (no 8-byte header).
+      if ((data[0] & 0x80) && data[data.length - 1] === 0xff) {
+        if (!this.rawRepliesSeen) {
+          this.rawRepliesSeen = true;
+          this.emit('note', 'camera answers without the VISCA-over-IP header: accepting plain VISCA replies');
+        }
+        for (const msg of new MessageSplitter().push(data)) this.emit('message', msg);
+        return;
+      }
+      this.emit('ignored', data, 'not a VISCA reply');
+      return;
+    }
+    for (const msg of this.splitter.push(data)) this.emit('message', msg);
   }
 
   close() {
     const socket = this.socket;
     this.socket = null;
     this.isOpen = false;
+    this.unlistenFixed?.();
+    this.unlistenFixed = null;
     if (socket) {
       try {
         socket.close();

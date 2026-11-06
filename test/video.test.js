@@ -162,6 +162,8 @@ test('ffmpeg errors are explained in operator terms', () => {
   assert.match(explainError('method DESCRIBE failed: 404 Not Found'), /no stream at this path/);
   assert.match(explainError('Connection refused'), /refuses RTSP/);
   assert.match(explainError('Connection timed out'), /not reachable/);
+  assert.match(explainError('Connection timed out'), /\[ffmpeg: Connection timed out\]/, 'raw message kept for diagnosis');
+  assert.match(explainError('No route to host', 'darwin'), /Local Network/);
 });
 
 /** Fake ffmpeg behaving like a camera that needs admin/admin and only serves /live/av0. */

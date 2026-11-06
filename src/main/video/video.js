@@ -64,13 +64,18 @@ function buildVideoUrl({ videoUrl = '', videoUser = '', videoPassword = '' } = {
 }
 
 /** Turn ffmpeg's terse errors into something an operator can act on. */
-function explainError(text) {
-  const t = String(text);
-  if (/401|unauthori[sz]ed/i.test(t)) return 'wrong username or password (the camera answered 401 Unauthorized)';
-  if (/404|not found/i.test(t)) return 'the camera has no stream at this path (404) – try “Find path”';
-  if (/connection refused/i.test(t)) return 'the camera refuses RTSP on this port – check the port (usually 554) and that RTSP is enabled';
-  if (/timed? ?out|no route|unreachable|host is down/i.test(t)) return 'camera not reachable on the network – check the IP address';
-  if (/invalid data found|could not find codec|unsupported/i.test(t)) return `the stream could not be decoded (${t.slice(0, 120)})`;
+function explainError(text, platform = process.platform) {
+  const t = String(text).trim();
+  const raw = ` [ffmpeg: ${t.slice(0, 160)}]`;
+  if (/401|unauthori[sz]ed/i.test(t)) return `wrong username or password (the camera answered 401 Unauthorized)${raw}`;
+  if (/404|not found/i.test(t)) return `the camera has no stream at this path (404) – try “Find path”${raw}`;
+  if (/connection refused/i.test(t)) return `the camera refuses RTSP on this port – check the port (usually 554) and that RTSP is enabled${raw}`;
+  if (/no route to host/i.test(t) && platform === 'darwin') {
+    // macOS answers "No route to host" when an app has not been allowed onto the local network
+    return `macOS blocked the connection – allow it in System Settings → Privacy & Security → Local Network (PTZ Director ON), then restart the app${raw}`;
+  }
+  if (/timed? ?out|no route|unreachable|host is down/i.test(t)) return `camera not reachable on the network – check the IP address${raw}`;
+  if (/invalid data found|could not find codec|unsupported/i.test(t)) return `the stream could not be decoded${raw}`;
   return t;
 }
 

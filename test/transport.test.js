@@ -133,3 +133,45 @@ test('default ports follow each protocol', () => {
   assert.equal(createNetworkTransport({ ip: '1.2.3.4', protocol: 'visca-udp-raw' }).port, 1259);
   assert.equal(createNetworkTransport({ ip: '1.2.3.4', protocol: 'visca-udp', port: 7777 }).port, 7777);
 });
+
+test('visca-udp: plain VISCA replies (no 8-byte header) are accepted, other datagrams are reported', () => {
+  const t = new UdpTransport({ host: '127.0.0.1', port: 52381, framing: 'sony' });
+  t.remoteAddress = '192.168.8.164';
+  const got = [];
+  const ignored = [];
+  const notes = [];
+  t.on('message', (m) => got.push(V.toHex(m)));
+  t.on('ignored', (d, why) => ignored.push(why));
+  t.on('note', (n) => notes.push(n));
+  // a PTC-140-style answer: plain VISCA, no header
+  t._onDatagram(Buffer.from([0x90, 0x50, 0, 0, 1, 2, 0, 0, 0, 5, 0xff]), { address: '192.168.8.164', port: 52381 });
+  assert.deepEqual(got, ['90 50 00 00 01 02 00 00 00 05 ff']);
+  assert.equal(notes.length, 1);
+  // a normal framed answer still works
+  t._onDatagram(Buffer.from([0x01, 0x11, 0x00, 0x03, 0, 0, 0, 1, 0x90, 0x41, 0xff]), { address: '192.168.8.164', port: 52381 });
+  assert.equal(got.at(-1), '90 41 ff');
+  // from another address, or garbage: not used, but reported
+  t._onDatagram(Buffer.from([0x90, 0x41, 0xff]), { address: '192.168.8.200', port: 52381 });
+  t._onDatagram(Buffer.from('hello'), { address: '192.168.8.164', port: 52381 });
+  assert.equal(got.length, 2);
+  assert.deepEqual(ignored, ['from 192.168.8.200:52381 (expected 192.168.8.164)', 'not a VISCA reply']);
+});
+
+test('replies sent to a FIXED port on the controller (not the source port) are received too', async () => {
+  const dgram = require('node:dgram');
+  // a camera that answers every message by sending to port 40102 of the sender
+  const cam = dgram.createSocket('udp4');
+  cam.on('message', (msg, rinfo) => cam.send(Buffer.from([0x90, 0x50, 0, 0, 0, 7, 0, 0, 0, 3, 0xff]), 40102, rinfo.address));
+  await new Promise((r) => cam.bind(40101, '127.0.0.6', r));
+  const t = new UdpTransport({ host: '127.0.0.6', port: 40101, framing: 'raw', replyPort: 40102 });
+  t.on('error', () => {});
+  try {
+    await t.open();
+    const reply = waitForReply(t, (r) => r.kind === 'panTilt');
+    t.send(V.inquirePanTilt());
+    assert.deepEqual(await reply, { kind: 'panTilt', pan: 7, tilt: 3 });
+  } finally {
+    t.close();
+    cam.close();
+  }
+});

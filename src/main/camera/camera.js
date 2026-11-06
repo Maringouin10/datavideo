@@ -83,6 +83,11 @@ class Camera extends EventEmitter {
     this.transport.on('error', (err) => this._onTransportError(err));
     this.transport.on('close', () => this._setOnline(false, 'connection closed'));
     this.transport.on('open', () => this.log.info(`transport open (${this.describe()})`));
+    this.transport.on('note', (text) => this.log.info(text));
+    this.transport.on('ignored', (data, why) => {
+      this.log.debug(`<~ ${V.toHex(data.subarray(0, 32))}${data.length > 32 ? ' …' : ''} ignored: ${why}`);
+      this.warnOnce(`ignored:${why.split(' ')[0]}`, `received a packet that is not used (${why}) – enable "Show VISCA traffic" in the Log for details`, 60000);
+    });
     try {
       await this.transport.open();
     } catch (err) {
