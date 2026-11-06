@@ -113,6 +113,9 @@ The app runs a local server (default `http://127.0.0.1:9000`). Every action is a
 
 The **Stream Deck / API** tab in the app lists the exact URL for every scene and camera with *Copy* and *Test* buttons. Step-by-step setup for Companion and the Elgato Stream Deck app: **[docs/STREAMDECK.md](docs/STREAMDECK.md)**.
 
+## Person tracking
+The camera can follow a person seen in its video (YOLOX on-device, nothing leaves your computer). Toggle **👤 Track** on a camera tile; first use needs Settings → Tracking → Download (bundled in installers). Details and tuning: [docs/TRACKING.md](docs/TRACKING.md).
+
 ## Smooth-to-Point
 
 A normal PTZ "go to" command lets each axis run at its own speed, so pan, tilt and zoom finish one after the other. Smooth-to-Point instead moves the point (pan, tilt, zoom) along one straight line with one eased progress value shared by every axis of every camera, and steers each head along that path several times per second, using position feedback. How it works and how it was measured: **[docs/SMOOTH-TO-POINT.md](docs/SMOOTH-TO-POINT.md)**.

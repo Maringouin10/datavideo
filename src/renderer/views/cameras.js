@@ -3,7 +3,7 @@
 
 import { h, s, call, toast } from '../lib/dom.js';
 import { createJoystick, createRocker } from '../lib/joystick.js';
-import { drawSimView, fovFor } from '../lib/simview.js';
+import { drawSimView, fovFor, simPeopleAt } from '../lib/simview.js';
 
 const JOG_TTL_MS = 700; // dead-man: the camera stops if the UI stops refreshing for this long
 
@@ -18,9 +18,47 @@ function createCard(cam, app) {
   const fps = h('span', { class: 'vfps' });
   const hud = { pan: h('b'), tilt: h('b'), zoom: h('b') };
   const message = h('div', { class: 'video-msg' });
+  // person boxes (drawn by us on top of the picture; click one to follow that person)
+  const overlay = h('canvas', { class: 'video-overlay', width: 960, height: 540 });
+  const octx = overlay.getContext('2d');
+  let boxes = [];
+  let trackStatus = 'off';
+  const drawBoxes = () => {
+    octx.clearRect(0, 0, overlay.width, overlay.height);
+    if (trackStatus === 'off') return;
+    const W = overlay.width;
+    const H = overlay.height;
+    for (const b of boxes) {
+      const x = b.x * W;
+      const y = b.y * H;
+      const w = b.w * W;
+      const hh = b.h * H;
+      octx.lineWidth = b.target ? 4 : 2;
+      octx.strokeStyle = b.target ? (b.visible ? '#22c55e' : '#f59e0b') : 'rgba(226,232,240,0.55)';
+      octx.setLineDash(b.visible ? [] : [10, 8]);
+      octx.strokeRect(x, y, w, hh);
+      octx.setLineDash([]);
+      const label = `${b.target ? '● ' : ''}#${b.id}`;
+      octx.font = '600 22px system-ui, sans-serif';
+      const tw = octx.measureText(label).width + 14;
+      octx.fillStyle = b.target ? 'rgba(22,163,74,0.9)' : 'rgba(15,23,42,0.75)';
+      octx.fillRect(x, Math.max(0, y - 30), tw, 28);
+      octx.fillStyle = '#fff';
+      octx.fillText(label, x + 7, Math.max(22, y - 8));
+    }
+  };
+  overlay.addEventListener('click', (e) => {
+    if (trackStatus === 'off') return;
+    const r = overlay.getBoundingClientRect();
+    const fx = (e.clientX - r.left) / r.width;
+    const fy = (e.clientY - r.top) / r.height;
+    const hit = boxes.filter((b) => fx >= b.x && fx <= b.x + b.w && fy >= b.y && fy <= b.y + b.h).sort((a, b) => a.w * a.h - b.w * b.h)[0];
+    if (hit) call('lockTarget', { camera: cam.id, id: hit.id }).then((r2) => r2 && toast(`Following person #${hit.id}`, 'ok', 1800));
+  });
   const progress = h('div', { class: 'video-progress' }, h('div'));
   const viewport = h('div', { class: 'video' },
     canvas,
+    overlay,
     h('div', { class: 'video-cross' }),
     h('div', { class: 'video-top' }, tag, fps),
     message,
@@ -62,6 +100,7 @@ function createCard(cam, app) {
   let simTarget = null;
   let simShown = null;
   let simLoop = 0;
+  let simWorld = null; // {tSec, people, receivedAt}
   const simFrame = (now) => {
     if (!simTarget) {
       simLoop = 0;
@@ -73,7 +112,8 @@ function createCard(cam, app) {
       canvas.width = 960;
       canvas.height = 540;
     }
-    drawSimView(ctx, canvas.width, canvas.height, simShown, now / 1000);
+    const people = simWorld ? simPeopleAt(simWorld, simWorld.tSec + (performance.now() - simWorld.receivedAt) / 1000) : [];
+    drawSimView(ctx, canvas.width, canvas.height, simShown, now / 1000, people);
     simLoop = requestAnimationFrame(simFrame);
   };
 
@@ -134,6 +174,22 @@ function createCard(cam, app) {
     },
   });
 
+  // ---------------- person tracking ----------------
+  const trackBtn = h('button', { class: 'btn small track-btn', text: '👤 Track', title: 'The camera follows a person it sees' });
+  const framing = h('select', { class: 'input small', 'aria-label': 'Framing while tracking' },
+    h('option', { value: 'keep', text: 'Keep zoom' }), h('option', { value: 'wide', text: 'Wide' }),
+    h('option', { value: 'medium', text: 'Medium shot' }), h('option', { value: 'close', text: 'Close-up' }));
+  const trackStatusEl = h('span', { class: 'track-status' });
+  const unlock = h('button', { class: 'btn small ghost', text: 'Auto', title: 'Follow the most prominent person again', hidden: true, on: { click: () => call('lockTarget', { camera: cam.id, id: 'auto' }) } });
+  const needFiles = h('button', { class: 'btn small', text: '⬇ Detector needed', hidden: true, on: { click: () => app.openSettings('Tracking') } });
+  let trackingOn = false;
+  trackBtn.addEventListener('click', async () => {
+    const r = trackingOn ? await call('stopTracking', { camera: cam.id }) : await call('startTracking', { camera: cam.id, framing: framing.value });
+    if (r && !trackingOn) toast('Tracking: click a person in the picture to follow someone else', 'info', 3500);
+  });
+  framing.addEventListener('change', () => call('setTrackingFraming', { camera: cam.id, framing: framing.value }));
+  const trackBar = h('div', { class: 'track-bar' }, trackBtn, framing, trackStatusEl, unlock, needFiles);
+
   const name = h('div', { class: 'cam-name' });
   const addr = h('div', { class: 'cam-addr' });
   const dot = h('span', { class: 'dot' });
@@ -145,6 +201,7 @@ function createCard(cam, app) {
       h('button', { class: 'btn icon-only ghost', text: '⌂', title: 'Home', 'aria-label': 'Home', on: { click: () => call('home', { camera: cam.id }) } }),
       h('button', { class: 'btn icon-only danger', text: '■', title: 'Stop this camera', 'aria-label': 'Stop', on: { click: stop } })),
     viewport,
+    trackBar,
     error,
     h('div', { class: 'cam-controls' },
       stick,
@@ -175,6 +232,26 @@ function createCard(cam, app) {
     hud.pan.textContent = p ? fmtDeg(p.pan, c.unitsPerDegree.pan) : '—';
     hud.tilt.textContent = p ? fmtDeg(p.tilt, c.unitsPerDegree.tilt) : '—';
     hud.zoom.textContent = p ? `${Math.round(zf * 100)}%` : '—';
+
+    // ---- person tracking ----
+    const tk = c.tracking || { on: false };
+    const setup = state.trackingSetup || {};
+    trackingOn = !!tk.on;
+    trackStatus = tk.on ? tk.status || 'searching' : 'off';
+    trackBtn.classList.toggle('on', trackingOn);
+    trackBtn.textContent = trackingOn ? '👤 Tracking' : '👤 Track';
+    if (document.activeElement !== framing) framing.value = tk.on ? tk.framing : framing.value;
+    const missing = !c.simulate && setup.enabled !== false && !setup.ready;
+    needFiles.hidden = !missing || trackingOn;
+    trackBtn.disabled = !c.enabled;
+    trackStatusEl.className = `track-status ${trackStatus}`;
+    trackStatusEl.textContent = !tk.on ? '' : trackStatus === 'tracking' ? (tk.locked ? 'following the chosen person' : 'following') : trackStatus === 'lost' ? 'lost – waiting' : 'looking for a person…';
+    unlock.hidden = !(tk.on && tk.locked);
+    if (!tk.on && boxes.length) {
+      boxes = [];
+      drawBoxes();
+    }
+    if (state.simWorld) simWorld = { ...state.simWorld, receivedAt: performance.now() };
 
     // ---- video source ----
     const v = state.video?.streams?.[c.id];
@@ -262,13 +339,23 @@ function createCard(cam, app) {
     saveBtn.disabled = !state.scenes.length || !c.online;
   }
 
-  return { el, update, frame: paint };
+  return {
+    el,
+    update,
+    frame: paint,
+    boxes(b) {
+      boxes = b.boxes || [];
+      trackStatus = b.status || 'off';
+      drawBoxes();
+    },
+  };
 }
 
 export function createCameras(root, app) {
   const cards = new Map();
   let key = '';
   window.ptz.onFrame?.((id, bytes) => cards.get(id)?.frame(bytes));
+  window.ptz.onBoxes?.((b) => cards.get(b.camera)?.boxes(b));
   return {
     update(state) {
       const k = state.cameras.map((c) => c.id).join(',');

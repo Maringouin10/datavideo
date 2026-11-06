@@ -344,3 +344,113 @@ test('video password: masked in state, kept on save unless retyped', async () =>
     await ctl.shutdown();
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// person tracking actions
+// ---------------------------------------------------------------------------------------------
+
+test('tracking: start / state / framing / lock / stop through the action API', async () => {
+  const { ctl } = await makeController(shipped);
+  try {
+    const r = await ctl.dispatch('startTracking', { camera: 'cam1', framing: 'medium' });
+    assert.deepEqual(r.tracking, ['cam1']);
+    const st = ctl.getState();
+    assert.equal(st.cameras[0].tracking.on, true);
+    assert.equal(st.cameras[0].tracking.framing, 'medium');
+    assert.equal(st.cameras[1].tracking.on, false);
+    assert.deepEqual(st.framings, ['keep', 'wide', 'medium', 'close']);
+    assert.ok(st.simWorld && st.simWorld.people.length === 3, 'the simulated studio is described for the picture');
+
+    await ctl.dispatch('setTrackingFraming', { camera: 'cam1', framing: 'close' });
+    assert.equal(ctl.getState().cameras[0].tracking.framing, 'close');
+    await assert.rejects(ctl.dispatch('setTrackingFraming', { camera: 'cam1', framing: 'huge' }), /framing must be one of/);
+    await assert.rejects(ctl.dispatch('lockTarget', { camera: 'cam2', id: 1 }), /not on for this camera/);
+    await sleep(1500);
+    const people = ctl.getState().cameras[0].tracking.people;
+    assert.ok(people.length >= 1);
+    await ctl.dispatch('lockTarget', { camera: 'cam1', id: people[0].id });
+    assert.equal(ctl.getState().cameras[0].tracking.locked, true);
+    await ctl.dispatch('lockTarget', { camera: 'cam1', id: 'auto' });
+    assert.equal(ctl.getState().cameras[0].tracking.locked, false);
+
+    assert.deepEqual((await ctl.dispatch('stopTracking', { camera: 'cam1' })).stopped, ['cam1']);
+    assert.equal(ctl.getState().cameras[0].tracking.on, false);
+  } finally {
+    await ctl.shutdown();
+  }
+});
+
+test('tracking: toggle is one key on a Stream Deck', async () => {
+  const { ctl } = await makeController(shipped);
+  try {
+    assert.equal((await ctl.dispatch('toggleTracking', { camera: 'cam2' })).on, true);
+    assert.equal(ctl.tracking.isTracking('cam2'), true);
+    assert.equal((await ctl.dispatch('toggleTracking', { camera: 'cam2' })).on, false);
+    assert.equal(ctl.tracking.isTracking('cam2'), false);
+  } finally {
+    await ctl.shutdown();
+  }
+});
+
+test('tracking: the operator always takes over (scene, joystick, home, preset, stop, Smooth-to-Point)', async () => {
+  const { ctl } = await makeController(shipped);
+  try {
+    const on = async () => {
+      await ctl.dispatch('startTracking', { camera: 'all' });
+      assert.equal(ctl.tracking.sessions.size, 3);
+    };
+    await on();
+    await ctl.dispatch('recallScene', { id: 'full', durationMs: 500 });
+    assert.equal(ctl.tracking.sessions.size, 0, 'a scene recall ends tracking on every camera it moves');
+
+    await on();
+    await ctl.dispatch('jog', { camera: 'cam1', pan: 0, tilt: 0, zoom: 0 });
+    assert.equal(ctl.tracking.isTracking('cam1'), true, 'a joystick RELEASE (all zero) must not stop the tracker');
+    await ctl.dispatch('jog', { camera: 'cam1', pan: 0.5, ttlMs: 300 });
+    assert.equal(ctl.tracking.isTracking('cam1'), false, 'pushing the joystick takes over');
+    assert.equal(ctl.tracking.isTracking('cam2'), true, 'other cameras keep tracking');
+
+    await ctl.dispatch('home', { camera: 'cam2' });
+    assert.equal(ctl.tracking.isTracking('cam2'), false);
+    await ctl.dispatch('recallPreset', { camera: 'cam3', preset: 1 });
+    assert.equal(ctl.tracking.isTracking('cam3'), false);
+
+    await on();
+    await ctl.dispatch('stop', {});
+    assert.equal(ctl.tracking.sessions.size, 0, 'the STOP button stops tracking too');
+    await on();
+    await ctl.dispatch('smoothTo', { camera: 'cam1', pan: 100, durationMs: 800 });
+    assert.equal(ctl.tracking.isTracking('cam1'), false);
+    await ctl.dispatch('stopTracking', { camera: 'all' });
+  } finally {
+    await ctl.shutdown();
+  }
+});
+
+test('tracking on a REAL camera explains what is missing', async () => {
+  const cfg = JSON.parse(JSON.stringify(shipped));
+  cfg.cameras = [{ id: 'cam1', name: 'Cam 1', ip: '127.0.0.1', protocol: 'visca-udp', port: 40999 }];
+  cfg.scenes = [];
+  const store = new ConfigStore(tmpConfig(cfg));
+  store.load();
+  let setup = { enabled: true, ready: false, downloadBytes: 18_500_000 };
+  const ctl = new Controller({ configStore: store, logger: new Logger({ console: false }), appInfo: {}, hooks: { trackingSetup: () => setup } });
+  await ctl.init();
+  try {
+    await assert.rejects(ctl.dispatch('startTracking', { camera: 'cam1' }), /not answering/, 'offline camera');
+    ctl.cameras.get('cam1').online = true; // pretend it answers
+    await assert.rejects(ctl.dispatch('startTracking', { camera: 'cam1' }), /detector is not installed.*19 MB/);
+    setup = { enabled: false, ready: true };
+    await assert.rejects(ctl.dispatch('startTracking', { camera: 'cam1' }), /switched off in the settings/);
+    setup = { enabled: true, ready: true };
+    await assert.rejects(ctl.dispatch('startTracking', { camera: 'cam1' }), /no video address/);
+    ctl.cameras.get('cam1').config.videoUrl = 'rtsp://127.0.0.1/live/av1';
+    assert.deepEqual((await ctl.dispatch('startTracking', { camera: 'cam1' })).tracking, ['cam1']);
+    const wanted = [];
+    ctl.tracking.on('wanted', (id, on) => wanted.push([id, on]));
+    await ctl.dispatch('stopTracking', { camera: 'cam1' });
+    assert.deepEqual(wanted, [['cam1', false]], 'the video side is told to stop producing detection pictures');
+  } finally {
+    await ctl.shutdown();
+  }
+});

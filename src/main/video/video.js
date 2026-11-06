@@ -118,8 +118,16 @@ function findFfmpeg({ configured, resourcesPath, env = process.env, platform = p
   return null;
 }
 
-/** ffmpeg arguments: low-latency input, scaled MJPEG frames on stdout. */
-function ffmpegArgs(url, { fps = 15, width = 960, quality = 6 } = {}) {
+/** Size of one detection frame: 416x416 RGB (what the person detector expects). */
+const DETECT_SIZE = 416;
+const DETECT_FRAME_BYTES = DETECT_SIZE * DETECT_SIZE * 3;
+
+/**
+ * ffmpeg arguments: low-latency input, scaled MJPEG frames on stdout (for the picture shown in
+ * the app) and – when `detect` is on – a second output on pipe:3 with small letterboxed RGB frames
+ * for the person detector. One process, one RTSP session: cameras only accept a few.
+ */
+function ffmpegArgs(url, { fps = 15, width = 960, quality = 6, detect = false, detectFps = 8, aspect = 16 / 9 } = {}) {
   const input = [];
   if (/^file:|^\//i.test(url)) {
     // files (demo / tests): play in real time and loop. The low-latency flags below are for
@@ -130,16 +138,48 @@ function ffmpegArgs(url, { fps = 15, width = 960, quality = 6 } = {}) {
     // TCP avoids smeared frames on Wi-Fi/busy networks; -timeout is in microseconds.
     if (/^rtsps?:\/\//i.test(url)) input.push('-rtsp_transport', 'tcp', '-timeout', '5000000');
   }
+  const head = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input, '-i', url];
+  if (!detect) {
+    return [...head, '-an', '-vf', `scale=${width}:-2`, '-r', String(fps), '-q:v', String(quality), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'];
+  }
+  // letterbox: the frame (aspect w:h) is scaled to fit the square; grey bars (114, as YOLOX trains) fill the rest
+  const w = aspect >= 1 ? DETECT_SIZE : Math.round(DETECT_SIZE * aspect);
+  const h = aspect >= 1 ? Math.round(DETECT_SIZE / aspect) : DETECT_SIZE;
+  const padX = Math.floor((DETECT_SIZE - w) / 2);
+  const padY = Math.floor((DETECT_SIZE - h) / 2);
+  const graph =
+    `[0:v]split=2[a][b];` +
+    `[a]scale=${width}:-2,fps=${fps}[v];` +
+    `[b]fps=${detectFps},scale=${w}:${h}:flags=bilinear,pad=${DETECT_SIZE}:${DETECT_SIZE}:${padX}:${padY}:color=0x727272[d]`;
   return [
-    '-hide_banner', '-loglevel', 'error', '-nostdin',
-    ...input,
-    '-i', url,
-    '-an',
-    '-vf', `scale=${width}:-2`,
-    '-r', String(fps),
-    '-q:v', String(quality),
-    '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1',
+    ...head,
+    '-filter_complex', graph,
+    '-map', '[v]', '-an', '-q:v', String(quality), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1',
+    '-map', '[d]', '-an', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:3',
   ];
+}
+
+/** Cuts a byte stream of fixed-size raw frames. */
+class RawFrameSplitter {
+  constructor(frameBytes) {
+    this.size = frameBytes;
+    this.chunks = [];
+    this.have = 0;
+  }
+
+  push(chunk) {
+    const out = [];
+    this.chunks.push(chunk);
+    this.have += chunk.length;
+    while (this.have >= this.size) {
+      const all = this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks);
+      out.push(all.subarray(0, this.size));
+      const rest = all.subarray(this.size);
+      this.chunks = rest.length ? [rest] : [];
+      this.have = rest.length;
+    }
+    return out;
+  }
 }
 
 class Stream {
@@ -155,6 +195,18 @@ class Stream {
     this.retryMs = 1000;
     this.stopped = false;
     this.proc = null;
+    this.detect = manager.detectFor(id);
+    this._start();
+  }
+
+  /** Restart ffmpeg with/without the detection output (one camera only, others are not disturbed). */
+  restart(detect) {
+    this.detect = detect;
+    clearTimeout(this.retryTimer);
+    const p = this.proc;
+    this.proc = null;
+    p?.kill('SIGKILL');
+    this.retryMs = 1000;
     this._start();
   }
 
@@ -167,7 +219,18 @@ class Stream {
     let stderr = '';
     let proc;
     try {
-      proc = m.spawn(m.ffmpeg, ffmpegArgs(this.url, m.options), { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      const detect = this.detect;
+      proc = m.spawn(m.ffmpeg, ffmpegArgs(this.url, { ...m.options, detect }), { stdio: ['ignore', 'pipe', 'pipe', ...(detect ? ['pipe'] : [])], windowsHide: true });
+      if (detect && proc.stdio?.[3]) {
+        const raw = new RawFrameSplitter(DETECT_FRAME_BYTES);
+        proc.stdio[3].on('data', (chunk) => {
+          for (const frame of raw.push(chunk)) {
+            // copy only when somebody uses it (tracking on): 3 cameras would otherwise churn ~12 MB/s for nothing
+            if (m.wantsDetection(this.id)) m.emit('detectionFrame', this.id, Buffer.from(frame), performance.now());
+          }
+        });
+        proc.stdio[3].on('error', () => {});
+      }
     } catch (e) {
       return this._failed(e.message);
     }
@@ -246,8 +309,10 @@ class VideoManager extends EventEmitter {
     this.log = logger.scope('video');
     this.ffmpeg = ffmpeg;
     this.spawn = spawnImpl;
-    this.options = { fps: 15, width: 960, quality: 6, stallMs: 8000, ...options };
+    this.options = { fps: 15, width: 960, quality: 6, stallMs: 8000, detect: false, detectAvailable: false, detectFps: 8, aspect: 16 / 9, ...options };
     this.streams = new Map(); // id -> Stream
+    this.detectionUsers = new Set(); // camera ids whose detection frames are wanted (tracking on)
+    this.lastWanted = []; // the last sync() list, to restart streams when options change
     this.timer = setInterval(() => {
       for (const s of this.streams.values()) s.check();
       this._changed();
@@ -259,11 +324,43 @@ class VideoManager extends EventEmitter {
     this.emit('status');
   }
 
+  wantsDetection(id) {
+    return this.detectionUsers.has(id);
+  }
+
+  /**
+   * Should this camera's ffmpeg also produce detection frames?
+   * Only while tracking uses them (and the detector exists), so cameras that are not tracked keep
+   * exactly the same ffmpeg command as without tracking. `options.detect` forces it for everybody (tests).
+   */
+  detectFor(id) {
+    return this.options.detect === true || (this.options.detectAvailable === true && this.detectionUsers.has(id));
+  }
+
+  /** Tracking switched on/off for a camera: start/stop producing + copying its detection frames. */
+  setDetectionWanted(id, on) {
+    if (on) this.detectionUsers.add(id);
+    else this.detectionUsers.delete(id);
+    const s = this.streams.get(id);
+    if (s && s.detect !== this.detectFor(id)) s.restart(this.detectFor(id)); // one-second reconnect, this camera only
+  }
+
+  /** Change ffmpeg options (e.g. the detector files just became available): streams restart. */
+  setOptions(patch) {
+    const before = JSON.stringify(this.options);
+    Object.assign(this.options, patch);
+    if (JSON.stringify(this.options) === before) return;
+    for (const s of this.streams.values()) s.stop();
+    this.streams.clear();
+    this.sync(this.lastWanted);
+  }
+
   /**
    * Make the running streams match the camera list.
    * @param {Array<{id:string, url:string, active:boolean}>} wanted  active=false stops it
    */
   sync(wanted) {
+    this.lastWanted = wanted;
     const keep = new Map(wanted.filter((w) => w.active && w.url).map((w) => [w.id, w.url]));
     for (const [id, s] of this.streams) {
       if (keep.get(id) !== s.url) {
@@ -343,4 +440,4 @@ class VideoManager extends EventEmitter {
   }
 }
 
-module.exports = { VideoManager, JpegSplitter, findFfmpeg, ffmpegArgs, maskUrl, buildVideoUrl, explainError, COMMON_RTSP_PATHS };
+module.exports = { VideoManager, JpegSplitter, RawFrameSplitter, DETECT_FRAME_BYTES, DETECT_SIZE, findFfmpeg, ffmpegArgs, maskUrl, buildVideoUrl, explainError, COMMON_RTSP_PATHS };

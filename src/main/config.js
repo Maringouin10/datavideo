@@ -48,6 +48,26 @@ const DEFAULTS = Object.freeze({
     zoomMaxUnitsPerSec: 6000,
     fallbackPanSpeedIndex: 10,
     fallbackTiltSpeedIndex: 8,
+    fovWideDeg: 60, // horizontal field of view with the lens fully wide (tracking maths)
+    fovTeleDeg: 3.2, // ... and fully zoomed in
+  },
+  // Person tracking: the camera follows a person found in its video (see docs/TRACKING.md).
+  tracking: {
+    enabled: true,
+    model: 'nano', // 'nano' (fast, 3.7 MB) or 'tiny' (more accurate, 20 MB, ~4x slower)
+    detectFps: 8, // pictures per second sent to the detector
+    minScore: 0.45, // confidence needed to count as a person
+    videoLatencyMs: 300, // how old a picture already is when it reaches the detector (decode + network)
+    responseSeconds: 0.6, // time to close the gap to the person (smaller = snappier, less stable)
+    leadSeconds: 0.25, // aim this far ahead of the person's predicted position
+    deadbandPct: 4, // no correction inside +-4 % of the field of view
+    maxPanDegPerSec: 30,
+    maxTiltDegPerSec: 15,
+    aimY: 0.42, // where in the picture the person's chest/head should sit (0 = top, 1 = bottom)
+    aimHeight: 0.3,
+    framing: 'keep', // keep | wide | medium | close
+    lostTimeoutMs: 1500,
+    autoZoomOut: true,
   },
   polling: { intervalMs: 300 },
   // Live preview: ffmpeg turns each camera's RTSP stream into images for the UI.
@@ -138,6 +158,26 @@ function normalizeConfig(raw) {
 
   cfg.testMode = cfg.testMode === true;
 
+  const tk = cfg.tracking;
+  tk.enabled = tk.enabled !== false;
+  tk.model = tk.model === 'tiny' ? 'tiny' : 'nano';
+  tk.detectFps = num(tk.detectFps, 8, { min: 1, max: 15 }, warn, 'tracking.detectFps');
+  tk.minScore = num(tk.minScore, 0.45, { min: 0.1, max: 0.95 }, warn, 'tracking.minScore');
+  tk.videoLatencyMs = num(tk.videoLatencyMs, 300, { min: 0, max: 3000 }, warn, 'tracking.videoLatencyMs');
+  tk.responseSeconds = num(tk.responseSeconds, 0.6, { min: 0.2, max: 3 }, warn, 'tracking.responseSeconds');
+  tk.leadSeconds = num(tk.leadSeconds, 0.25, { min: 0, max: 1.5 }, warn, 'tracking.leadSeconds');
+  tk.deadbandPct = num(tk.deadbandPct, 4, { min: 0, max: 20 }, warn, 'tracking.deadbandPct');
+  tk.maxPanDegPerSec = num(tk.maxPanDegPerSec, 30, { min: 2, max: 120 }, warn, 'tracking.maxPanDegPerSec');
+  tk.maxTiltDegPerSec = num(tk.maxTiltDegPerSec, 15, { min: 2, max: 60 }, warn, 'tracking.maxTiltDegPerSec');
+  tk.aimY = num(tk.aimY, 0.42, { min: 0.2, max: 0.8 }, warn, 'tracking.aimY');
+  tk.aimHeight = num(tk.aimHeight, 0.3, { min: 0, max: 1 }, warn, 'tracking.aimHeight');
+  tk.lostTimeoutMs = num(tk.lostTimeoutMs, 1500, { min: 300, max: 10000 }, warn, 'tracking.lostTimeoutMs');
+  tk.autoZoomOut = tk.autoZoomOut !== false;
+  if (!['keep', 'wide', 'medium', 'close'].includes(tk.framing)) {
+    warn(`tracking.framing: unknown "${tk.framing}", using keep`);
+    tk.framing = 'keep';
+  }
+
   cfg.video.enabled = cfg.video.enabled !== false;
   cfg.video.ffmpegPath = String(cfg.video.ffmpegPath || '');
   cfg.video.fps = num(cfg.video.fps, 15, { min: 1, max: 30 }, warn, 'video.fps');
@@ -191,6 +231,7 @@ function normalizeConfig(raw) {
       limits,
       motion: merge(cfg.motion, isObj(c.motion) ? c.motion : {}),
       pollIntervalMs: cfg.polling.intervalMs,
+      tracking: merge(cfg.tracking, isObj(c.tracking) ? c.tracking : {}),
       // e.g. rtsp://192.168.1.101:554/... – copy it from the camera's web page
       videoUrl: typeof merged.videoUrl === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(merged.videoUrl.trim()) ? merged.videoUrl.trim() : '',
       videoUser: String(merged.videoUser || ''),

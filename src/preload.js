@@ -21,6 +21,14 @@ contextBridge.exposeInMainWorld('ptz', {
     ipcRenderer.on('ptz:frame', listener);
     return () => ipcRenderer.removeListener('ptz:frame', listener);
   },
+  /** Person boxes for the picture overlay: callback({camera, boxes:[{id,x,y,w,h,target,visible}], status}). */
+  onBoxes: (callback) => {
+    const listener = (_event, message) => {
+      if (message.type === 'boxes') callback(message.data);
+    };
+    ipcRenderer.on('ptz:event', listener);
+    return () => ipcRenderer.removeListener('ptz:event', listener);
+  },
   /** Subscribe to {type:'state'|'log'|'update', data}. Returns an unsubscribe function. */
   on: (callback) => {
     const listener = (_event, message) => callback(message);

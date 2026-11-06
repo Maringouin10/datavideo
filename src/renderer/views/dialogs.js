@@ -110,7 +110,7 @@ export function openSceneEditor(app, sceneId) {
 // Settings
 // ------------------------------------------------------------------------------------------
 
-export function openSettings(app) {
+export function openSettings(app, startTab = 'Cameras') {
   const st = app.state;
   const raw = st.settings;
   const body = h('div');
@@ -346,16 +346,69 @@ export function openSettings(app) {
     h('label', { class: 'inline' }, mot.autoExtendDuration, 'Lengthen moves the heads cannot physically follow'),
     h('p', { class: 'note', text: 'Defaults suit most networks. If the log shows “command buffer full”, lower the update rate.' }));
 
+  // ---- person tracking ----
+  const tkCfg = raw.tracking;
+  const setup = st.trackingSetup || {};
+  const trk = {
+    enabled: h('input', { type: 'checkbox', checked: tkCfg.enabled }),
+    model: h('select', { class: 'input' }, h('option', { value: 'nano', text: 'Fast (nano, 3.7 MB, ~70 ms)' }), h('option', { value: 'tiny', text: 'Accurate (tiny, 20 MB, ~250 ms)' })),
+    detectFps: h('input', { class: 'input', type: 'number', min: '1', max: '15', value: tkCfg.detectFps }),
+    minScore: h('input', { class: 'input', type: 'number', min: '0.1', max: '0.95', step: '0.05', value: tkCfg.minScore }),
+    responseSeconds: h('input', { class: 'input', type: 'number', min: '0.2', max: '3', step: '0.1', value: tkCfg.responseSeconds }),
+    maxPanDegPerSec: h('input', { class: 'input', type: 'number', min: '2', max: '120', value: tkCfg.maxPanDegPerSec }),
+    deadbandPct: h('input', { class: 'input', type: 'number', min: '0', max: '20', step: '0.5', value: tkCfg.deadbandPct }),
+    videoLatencyMs: h('input', { class: 'input', type: 'number', min: '0', max: '3000', step: '50', value: tkCfg.videoLatencyMs }),
+    aimY: h('input', { class: 'input', type: 'number', min: '0.2', max: '0.8', step: '0.02', value: tkCfg.aimY }),
+    autoZoomOut: h('input', { type: 'checkbox', checked: tkCfg.autoZoomOut }),
+  };
+  trk.model.value = tkCfg.model;
+  const detectorLine = h('div', { class: 'note' });
+  const downloadBtn = h('button', { class: 'btn small primary', text: '⬇ Download detector files' });
+  const downloadBar = h('div', { class: 'bar', hidden: true }, h('div'));
+  const renderDetector = (sp) => {
+    const d = sp?.detector || {};
+    detectorLine.className = `note${sp?.ready && d.state === 'error' ? ' warn' : ''}`;
+    detectorLine.textContent = !sp ? '' : !sp.enabled ? 'Tracking is switched off.' : sp.ready
+      ? d.state === 'ready' ? `Detector ready – ${sp.model} model, ${d.fps || 0} pictures/s, ${d.ms || 0} ms each.` : d.state === 'error' ? `Detector error: ${d.error}` : 'Detector starting…'
+      : `Detector files are not installed (${(sp.downloadBytes / 1e6).toFixed(0)} MB to download). The .dmg / installers already include them.`;
+    downloadBtn.hidden = !sp || sp.ready || sp.downloading;
+    downloadBar.hidden = !sp?.downloading;
+    downloadBar.firstChild.style.width = `${Math.round((sp?.progress || 0) * 100)}%`;
+    if (sp?.downloadError) detectorLine.textContent += ` Last download failed: ${sp.downloadError}`;
+  };
+  renderDetector(setup);
+  downloadBtn.addEventListener('click', async () => {
+    downloadBtn.disabled = true;
+    await call('downloadDetector');
+    downloadBtn.disabled = false;
+  });
+  const stopWatching = app.onStateChange?.((state) => renderDetector(state.trackingSetup));
+  pages.Tracking = h('div', {},
+    detectorLine, downloadBar, h('div', { class: 'row', style: { display: 'flex', gap: '8px', margin: '6px 0 12px' } }, downloadBtn),
+    h('div', { class: 'grid2' },
+      h('label', { class: 'inline' }, trk.enabled, 'Enable person tracking'),
+      h('label', { class: 'inline' }, trk.autoZoomOut, 'Zoom out when the person is lost'),
+      h('label', { class: 'field' }, h('span', { text: 'Detector' }), trk.model),
+      h('label', { class: 'field' }, h('span', { text: 'Pictures analysed per second' }), trk.detectFps),
+      h('label', { class: 'field' }, h('span', { text: 'Minimum confidence (0.1–0.95)' }), trk.minScore),
+      h('label', { class: 'field' }, h('span', { text: 'Smoothness: seconds to close the gap (higher = calmer)' }), trk.responseSeconds),
+      h('label', { class: 'field' }, h('span', { text: 'Fastest pan while tracking (°/s)' }), trk.maxPanDegPerSec),
+      h('label', { class: 'field' }, h('span', { text: 'Dead zone (% of the picture)' }), trk.deadbandPct),
+      h('label', { class: 'field' }, h('span', { text: 'Video delay, ms (raise if the camera overshoots)' }), trk.videoLatencyMs),
+      h('label', { class: 'field' }, h('span', { text: 'Where the person sits (0 top … 1 bottom)' }), trk.aimY)),
+    h('p', { class: 'note', text: 'Everything is analysed on this computer; no picture leaves it. The camera needs its video address (Cameras tab) because tracking watches the picture.' }));
+
   const show = (name) => {
     for (const b of tabs.children) b.classList.toggle('on', b.textContent === name);
     body.replaceChildren(tabs, pages[name], h('p', { class: 'note' }, 'Saved to ', h('code', { text: st.configFile })));
   };
   for (const name of Object.keys(pages)) tabs.append(h('button', { class: 'btn small', text: name, on: { click: () => show(name) } }));
-  show('Cameras');
+  show(startTab in pages ? startTab : 'Cameras');
 
   modal({
     title: 'Settings',
     wide: true,
+    onClose: () => stopWatching?.(),
     body,
     actions: [
       { label: 'Show config.json', onClick: () => call('openConfigFolder'), keepOpen: true },
@@ -375,6 +428,11 @@ export function openSettings(app) {
             server: { enabled: srv.enabled.checked, host: srv.host.value, port: num(srv.port.value), token: srv.token.value },
             update: { repo: upd.repo.value.trim(), channel: upd.channel.value, branch: upd.branch.value.trim(), token: upd.token.value },
             smooth: { tickHz: num(mot.tickHz.value), lookaheadMs: num(mot.lookaheadMs.value), speedHeadroom: num(mot.speedHeadroom.value), autoExtendDuration: mot.autoExtendDuration.checked },
+            tracking: {
+              enabled: trk.enabled.checked, model: trk.model.value, detectFps: num(trk.detectFps.value), minScore: num(trk.minScore.value),
+              responseSeconds: num(trk.responseSeconds.value), maxPanDegPerSec: num(trk.maxPanDegPerSec.value), deadbandPct: num(trk.deadbandPct.value),
+              videoLatencyMs: num(trk.videoLatencyMs.value), aimY: num(trk.aimY.value), autoZoomOut: trk.autoZoomOut.checked,
+            },
           });
           if (!b) return false;
           const warnings = b.warnings || [];

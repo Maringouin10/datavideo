@@ -18,6 +18,9 @@ const { createNetworkTransport } = require('../visca/transport');
 const { SimTransport } = require('../sim/sim-transport');
 const { VirtualCamera } = require('../sim/virtual-camera');
 const { createSpeedModel } = require('../motion/speed-model');
+const { PoseHistory } = require('../tracking/pose');
+const { velocityToDrive } = require('../tracking/drive');
+const { zoomFraction } = require('../tracking/fov');
 const { silent } = require('../logger');
 
 class Camera extends EventEmitter {
@@ -45,6 +48,9 @@ class Camera extends EventEmitter {
     this.jogging = false;
     this.waiters = new Set();
     this._reported = {}; // latest value of every axis the camera has reported
+    this.poses = new PoseHistory(); // where the camera pointed, over the last seconds (person tracking)
+    this.trackKey = null;
+    this.trackSentAt = 0;
     this.lastWarn = new Map(); // key -> timestamp, to throttle repeating warnings
     this.stats = { sent: 0, received: 0, errors: 0 };
 
@@ -245,11 +251,27 @@ class Camera extends EventEmitter {
       if (w.got.panTilt && w.got.zoom) {
         this.waiters.delete(w);
         clearTimeout(w.timer);
-        w.resolve({ ...w.got.panTilt, ...w.got.zoom });
+        const reading = { ...w.got.panTilt, ...w.got.zoom };
+        this._recordPose(reading);
+        w.resolve(reading);
       }
     }
     this._setOnline(true);
     this.emit('change');
+  }
+
+  /**
+   * Remember where the camera points (for person tracking). Only called with a COMPLETE reading:
+   * the camera answers pan/tilt and zoom in two replies a few ms apart, and two samples that close
+   * together would make "where is it now" extrapolation wildly wrong.
+   */
+  _recordPose({ pan, tilt, zoom }) {
+    const m = this.config.motion;
+    this.poses.add(performance.now(), {
+      panDeg: pan / m.panUnitsPerDegree,
+      tiltDeg: tilt / m.tiltUnitsPerDegree,
+      zoomFrac: zoomFraction(zoom, this.config.limits.zoom),
+    });
   }
 
   /**
@@ -269,6 +291,7 @@ class Camera extends EventEmitter {
           const pos = { ...waiter.got.panTilt, zoom };
           this.position = pos;
           this.positionAt = performance.now();
+          this._recordPose(pos);
           this.emit('change');
           resolve(pos);
           return;
@@ -329,6 +352,7 @@ class Camera extends EventEmitter {
     clearTimeout(this.jogTimer);
     this.jogging = false;
     this.lastJogKey = null;
+    this.trackKey = null;
     this.send(V.panTiltStop(address), 'stop');
     this.send(V.zoomVariable({ address, direction: 0 }), 'zoom stop');
     this.commanded = null;
@@ -378,6 +402,44 @@ class Camera extends EventEmitter {
     }, ttlMs);
     this.emit('change');
     return undefined;
+  }
+
+  /**
+   * Speed-controlled movement for person tracking: degrees per second -> VISCA drive.
+   * Like jog(), protected by a dead-man timer: if the tracker stops updating (crash, lost video)
+   * the camera stops by itself after `ttlMs`.
+   * @param {{panDegPerSec:number,tiltDegPerSec:number,zoomDir:number,zoomLevel:number}} v
+   */
+  trackDrive(v, { ttlMs = 900 } = {}) {
+    const address = this.config.viscaAddress;
+    const m = this.config.motion;
+    const d = velocityToDrive(v, this.speed, { pan: m.panUnitsPerDegree, tilt: m.tiltUnitsPerDegree });
+    const key = JSON.stringify(d);
+    const now = performance.now();
+    // only send changes, plus a refresh every 400 ms (a drive command is a standing order for the camera)
+    if (key !== this.trackKey || now - this.trackSentAt > 400) {
+      this.send(V.panTiltDrive({ address, panSpeed: d.panSpeed, tiltSpeed: d.tiltSpeed, panDir: d.panDir, tiltDir: d.tiltDir }), 'track');
+      this.send(V.zoomVariable({ address, direction: d.zoomDir, speed: d.zoomSpeed }), 'track zoom');
+      this.trackKey = key;
+      this.trackSentAt = now;
+    }
+    this.commanded = null;
+    clearTimeout(this.jogTimer);
+    this.jogTimer = setTimeout(() => {
+      this.log.warn('tracking dead-man timeout: stopping');
+      this.trackKey = null;
+      this.stopMotion();
+    }, ttlMs);
+  }
+
+  /** Where the camera points now (extrapolated from the newest reading), or null before the first reading. */
+  poseNow() {
+    return this.poses.at(performance.now());
+  }
+
+  /** Read the position faster while tracking needs fresh readings. */
+  setPollInterval(ms) {
+    this.config = { ...this.config, pollIntervalMs: ms };
   }
 
   home() {

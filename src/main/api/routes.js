@@ -13,6 +13,7 @@
 const REMOTE_ACTIONS = new Set([
   'getState', 'recallScene', 'smoothTo', 'stop', 'home', 'jog', 'recallPreset', 'storePreset',
   'setTransition', 'saveScene', 'createScene', 'getLog',
+  'startTracking', 'stopTracking', 'toggleTracking', 'lockTarget', 'setTrackingFraming',
 ]);
 
 /** Query/body aliases -> controller parameter names. */
@@ -46,6 +47,12 @@ const ROUTES = [
   { path: '/api/stop', action: 'stop', params: (m, q) => ({ camera: q.cam ?? q.camera }) },
   { path: '/api/home', action: 'home', params: (m, q) => ({ camera: q.cam ?? q.camera }) },
   { path: '/api/transition', action: 'setTransition', params: (m, q) => ({ ...(q.duration !== undefined ? { durationMs: Number(q.duration) * 1000 } : {}), ...(q.durationMs !== undefined ? { durationMs: q.durationMs } : {}), easing: q.easing, useSceneTiming: q.useSceneTiming }) },
+  { path: '/api/camera/:cam/track', action: 'toggleTracking', params: (m, q) => ({ camera: m.cam, framing: q.framing }) },
+  { path: '/api/camera/:cam/track/on', action: 'startTracking', params: (m, q) => ({ camera: m.cam, framing: q.framing }) },
+  { path: '/api/camera/:cam/track/off', action: 'stopTracking', params: (m) => ({ camera: m.cam }) },
+  { path: '/api/camera/:cam/track/framing/:framing', action: 'setTrackingFraming', params: (m) => ({ camera: m.cam, framing: m.framing }) },
+  { path: '/api/camera/:cam/track/lock/:id', action: 'lockTarget', params: (m) => ({ camera: m.cam, id: m.id }) },
+  { path: '/api/track/off', action: 'stopTracking', params: () => ({ camera: 'all' }) },
   { path: '/api/camera/:cam/stop', action: 'stop', params: (m) => ({ camera: m.cam }) },
   { path: '/api/camera/:cam/home', action: 'home', params: (m) => ({ camera: m.cam }) },
   { path: '/api/camera/:cam/preset/:n', action: 'recallPreset', params: (m) => ({ camera: m.cam, preset: m.n }) },
@@ -121,7 +128,7 @@ function endpointCatalog(state, base, token = '') {
   });
   groups.push({
     title: 'Safety',
-    items: [{ label: 'STOP all cameras', method: 'GET', url: t(`${base}/api/stop`) }, { label: 'Home all cameras', method: 'GET', url: t(`${base}/api/home`) }],
+    items: [{ label: 'STOP all cameras', method: 'GET', url: t(`${base}/api/stop`) }, { label: 'Home all cameras', method: 'GET', url: t(`${base}/api/home`) }, { label: 'All person tracking off', method: 'GET', url: t(`${base}/api/track/off`) }],
   });
   for (const c of cams) {
     groups.push({
@@ -132,6 +139,9 @@ function endpointCatalog(state, base, token = '') {
         { label: 'Recall camera preset 1', method: 'GET', url: t(`${base}/api/camera/${c.id}/preset/1`) },
         { label: 'Jog left while held (press)', method: 'GET', url: t(`${base}/api/camera/${c.id}/jog?pan=-1&speed=0.4&ttl=3000`) },
         { label: 'Jog stop (release)', method: 'GET', url: t(`${base}/api/camera/${c.id}/jog/stop`) },
+        { label: 'Person tracking on/off (toggle)', method: 'GET', url: t(`${base}/api/camera/${c.id}/track`) },
+        { label: 'Person tracking on, medium shot', method: 'GET', url: t(`${base}/api/camera/${c.id}/track/on?framing=medium`) },
+        { label: 'Person tracking off', method: 'GET', url: t(`${base}/api/camera/${c.id}/track/off`) },
       ],
     });
   }

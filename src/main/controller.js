@@ -18,6 +18,8 @@ const { MotionEngine } = require('./motion/engine');
 const { listEasings, EASINGS } = require('./motion/easing');
 const { probeCamera } = require('./camera/probe');
 const { findCameras } = require('./camera/discovery');
+const { TrackingManager } = require('./tracking/manager');
+const { FRAMING } = require('./tracking/follow');
 const { PROTOCOLS } = require('./visca/transport');
 const { slug } = require('./config');
 
@@ -56,6 +58,11 @@ class Controller extends EventEmitter {
       logger,
     });
     for (const ev of ['start', 'tick', 'end']) this.engine.on(ev, () => this.markDirty());
+
+    this.tracking = new TrackingManager({ getCamera: (id) => this.cameras.get(id), logger });
+    this.tracking.on('change', () => this.markDirty());
+    this.tracking.on('boxes', (b) => this.emit('boxes', b));
+    this.tracking.on('stopped', (n) => this.emit('notice', { level: 'warn', text: `${this.cameras.get(n.camera)?.config.name || n.camera}: tracking stopped – ${n.reason}` }));
   }
 
   get config() {
@@ -80,6 +87,7 @@ class Controller extends EventEmitter {
 
   async shutdown() {
     clearInterval(this.stateTimer);
+    this.tracking.shutdown();
     this.engine.cancel({ stop: false });
     for (const cam of this.cameras.values()) cam.stop();
     this.cameras.clear();
@@ -103,6 +111,7 @@ class Controller extends EventEmitter {
       const next = wanted.get(id);
       if (!next || JSON.stringify(next) !== JSON.stringify(cam.config)) {
         this.engine.cancel({ cameraIds: [id], stop: false });
+        this.tracking.stop(id, 'camera settings changed');
         cam.stop();
         this.cameras.delete(id);
       }
@@ -150,6 +159,11 @@ class Controller extends EventEmitter {
       scenes.find((s) => s.name.toLowerCase() === key.toLowerCase());
     if (!scene) throw new ActionError(`unknown scene "${ref}" (have: ${scenes.map((s) => s.id).join(', ') || 'none'})`, 404);
     return scene;
+  }
+
+  /** Any manual action on a camera ends person tracking on it (the operator takes over). */
+  _manual(cameraIds, reason) {
+    for (const id of cameraIds) this.tracking.stop(id, reason);
   }
 
   _timing(params, scene) {
@@ -222,7 +236,11 @@ class Controller extends EventEmitter {
       configWarnings: this.store.warnings,
       simulateAll: this.simulateAll,
       testMode: { on: this.simulateAll, lockedByLaunchFlag: this.forceSimulate },
-      cameras: [...this.cameras.values()].map((c) => ({ ...c.snapshot(), moving: this.engine.isMoving(c.id), target: this.engine.targetOf(c.id) })),
+      cameras: [...this.cameras.values()].map((c) => ({ ...c.snapshot(), moving: this.engine.isMoving(c.id), target: this.engine.targetOf(c.id), tracking: this.tracking.status(c.id) })),
+      trackingSetup: this.hooks.trackingSetup?.() || { enabled: false, ready: false, missing: ['runtime'], detector: { state: 'stopped' } },
+      framings: Object.keys(FRAMING),
+      // the simulated studio: people's motion is a function of time, so the UI computes positions itself
+      simWorld: [...this.cameras.values()].some((c) => c.config.simulate) ? { tSec: (performance.now() - this.tracking.worldStart) / 1000, people: this.tracking.world.people } : null,
       scenes: this.config.scenes,
       activeSceneId: this.activeSceneId,
       motion,
@@ -235,6 +253,7 @@ class Controller extends EventEmitter {
         server: { ...this.config.server, token: this.config.server.token ? '••••••' : '' },
         update: { ...this.config.update, token: this.config.update.token ? '••••••' : '' },
         smooth: this.config.smooth,
+        tracking: this.config.tracking,
       },
       server: this.hooks.serverStatus?.() || null,
       update: this.hooks.updateStatus?.() || null,
@@ -269,6 +288,7 @@ const ACTIONS = {
       .map(([camera, t]) => ({ camera, ...t }));
     if (!targets.length) throw new ActionError(`scene "${scene.name}" has no camera positions yet – save some first`);
     const timing = this._timing(p, scene);
+    this._manual(targets.map((t) => t.camera), 'scene recalled');
     this.activeSceneId = scene.id;
     this.log.info(`scene "${scene.name}" (${targets.length} cameras, ${(timing.durationMs / 1000).toFixed(1)} s, ${timing.easing})`);
     const result = await this._run(this.engine.moveTo(targets, { ...timing, label: scene.name, sceneId: scene.id }), p.wait);
@@ -291,18 +311,21 @@ const ACTIONS = {
       return t;
     });
     this.activeSceneId = null;
+    this._manual(targets.map((t) => t.camera), 'Smooth-to-Point');
     return this._run(this.engine.moveTo(targets, { ...this._timing(p), label: 'Smooth-to-Point' }), p.wait);
   },
 
   /** Stop all motion (or only some cameras). */
   stop(p) {
     const cams = this.resolveCameras(p.camera ?? p.cameras);
+    this._manual(cams.map((c) => c.id), 'stop');
     this.engine.cancel({ cameraIds: cams.map((c) => c.id), stop: true });
     return { stopped: cams.map((c) => c.id) };
   },
 
   home(p) {
     const cams = this.resolveCameras(p.camera ?? p.cameras);
+    this._manual(cams.map((c) => c.id), 'home');
     this.engine.cancel({ cameraIds: cams.map((c) => c.id), stop: false });
     for (const c of cams) c.home();
     this.activeSceneId = null;
@@ -312,6 +335,8 @@ const ACTIONS = {
   /** Joystick: analog pan/tilt/zoom in -1..1 (±1 = full deflection), speed 0..1 = maximum. Stops by itself after ttlMs without a refresh. */
   jog(p) {
     const cam = this.resolveCamera(p.camera);
+    if (this.tracking.isTracking(cam.id) && !(Number(p.pan) || Number(p.tilt) || Number(p.zoom))) return { camera: cam.id }; // a joystick "release" must not stop the tracker
+    this._manual([cam.id], 'manual control');
     this.engine.cancel({ cameraIds: [cam.id], stop: false });
     const dir = (v) => Math.max(-1, Math.min(1, Number(v) || 0)); // analog: -1..1
     cam.jog({
@@ -329,6 +354,7 @@ const ACTIONS = {
     const cam = this.resolveCamera(p.camera);
     const n = Number(p.preset);
     if (!Number.isInteger(n) || n < 0 || n > 254) throw new ActionError('preset must be 0..254');
+    this._manual([cam.id], 'preset');
     this.engine.cancel({ cameraIds: [cam.id], stop: false });
     cam.recallPreset(n);
     return { camera: cam.id, preset: n };
@@ -353,6 +379,64 @@ const ACTIONS = {
     if (p.useSceneTiming !== undefined) t.useSceneTiming = p.useSceneTiming === true || p.useSceneTiming === 'true';
     this.transition = t;
     return t;
+  },
+
+  // ----- person tracking ----------------------------------------------------------------------
+
+  /** The camera starts following a person it sees. {camera, framing?: keep|wide|medium|close} */
+  startTracking(p) {
+    const cams = this.resolveCameras(p.camera ?? p.cameras);
+    const started = [];
+    for (const cam of cams) {
+      if (!cam.config.enabled) throw new ActionError(`${cam.config.name} is disabled`);
+      if (!cam.online && !cam.config.simulate) throw new ActionError(`${cam.config.name} is not answering – check the connection first`, 409);
+      if (!cam.config.simulate) {
+        const setup = this.hooks.trackingSetup?.();
+        if (!setup?.enabled) throw new ActionError('tracking is switched off in the settings (tracking.enabled)', 409);
+        if (!setup.ready) throw new ActionError(`the person detector is not installed – Settings → Tracking → Download (${(setup.downloadBytes / 1e6).toFixed(0)} MB)`, 409);
+        if (!cam.config.videoUrl) throw new ActionError(`${cam.config.name} has no video address (Settings → Cameras → Video): tracking needs its picture`, 409);
+      }
+      this.engine.cancel({ cameraIds: [cam.id], stop: true });
+      this.tracking.start(cam.id, { framing: p.framing });
+      started.push(cam.id);
+    }
+    this.activeSceneId = null;
+    return { tracking: started };
+  },
+
+  stopTracking(p) {
+    const ids = p.camera === undefined || p.camera === 'all' ? [...this.cameras.keys()] : this.resolveCameras(p.camera).map((c) => c.id);
+    return { stopped: ids.filter((id) => this.tracking.stop(id, 'user')) };
+  },
+
+  /** One key on a Stream Deck: on if off, off if on. */
+  toggleTracking(p) {
+    const cam = this.resolveCamera(p.camera);
+    if (this.tracking.isTracking(cam.id)) return { ...ACTIONS.stopTracking.call(this, { camera: cam.id }), on: false };
+    return { ...ACTIONS.startTracking.call(this, p), on: true };
+  },
+
+  /** Follow this person (id shown on the picture), or id=null for "automatic". */
+  lockTarget(p) {
+    const cam = this.resolveCamera(p.camera);
+    if (!this.tracking.isTracking(cam.id)) throw new ActionError('tracking is not on for this camera', 409);
+    const id = p.id === undefined || p.id === null || p.id === '' || p.id === 'auto' ? null : Number(p.id);
+    if (id !== null && !Number.isInteger(id)) throw new ActionError('id must be a person number from the picture, or "auto"');
+    this.tracking.lock(cam.id, id);
+    return { camera: cam.id, locked: id };
+  },
+
+  setTrackingFraming(p) {
+    const cam = this.resolveCamera(p.camera);
+    if (!(p.framing in FRAMING)) throw new ActionError(`framing must be one of: ${Object.keys(FRAMING).join(', ')}`);
+    if (this.tracking.isTracking(cam.id)) this.tracking.setFraming(cam.id, p.framing);
+    return { camera: cam.id, framing: p.framing };
+  },
+
+  /** Download the person detector files (for apps updated with the Update button or run from source). */
+  downloadDetector() {
+    if (!this.hooks.downloadDetector) throw new ActionError('not available here', 501);
+    return this.hooks.downloadDetector();
   },
 
   // ----- scene editing (persisted to config.json) ---------------------------------------------
@@ -464,7 +548,7 @@ const ACTIONS = {
   updateSettings(p) {
     const keep = (v) => v === '••••••';
     this.store.update((raw) => {
-      for (const section of ['server', 'update', 'smooth']) {
+      for (const section of ['server', 'update', 'smooth', 'tracking']) {
         if (!p[section] || typeof p[section] !== 'object') continue;
         raw[section] = { ...(raw[section] || {}) };
         for (const [k, v] of Object.entries(p[section])) if (!(k === 'token' && keep(v))) raw[section][k] = v;
@@ -478,6 +562,7 @@ const ACTIONS = {
   setTestMode(p) {
     const on = p.on === true || p.on === 'true' || p.on === '1';
     if (this.forceSimulate && !on) throw new ActionError('the app was started with --simulate; restart it normally to leave test mode', 409);
+    this.tracking.stopAll('test mode changed');
     this.engine.cancel({ stop: true });
     this.store.update((raw) => {
       if (on) raw.testMode = true;

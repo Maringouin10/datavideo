@@ -21,6 +21,7 @@ const { ApiServer } = require('./api/http-server');
 const { endpointCatalog } = require('./api/routes');
 const { Updater } = require('./updater/updater');
 const { VideoManager, findFfmpeg, buildVideoUrl } = require('./video/video');
+const { DetectionService } = require('./tracking/service');
 
 /**
  * @param {{appRoot:string, bundledRoot:string, userDataDir:string, overlay:object|null,
@@ -80,6 +81,7 @@ function start(ctx) {
   });
 
   let api = null;
+  let detection = null;
   const video = new VideoManager({
     logger,
     ffmpeg: findFfmpeg({ configured: store.config.video.ffmpegPath, resourcesPath: process.resourcesPath }),
@@ -94,6 +96,12 @@ function start(ctx) {
     hooks: {
       serverStatus: () => api?.status() || null,
       videoStatus: () => video.status(),
+      trackingSetup: () => detection?.status() || null,
+      downloadDetector: async () => {
+        await detection.downloadFiles();
+        controller.markDirty();
+        return detection.status();
+      },
       testVideo: async ({ url, user, password }) => {
         const r = await video.snapshot(buildVideoUrl({ videoUrl: url, videoUser: user, videoPassword: password }));
         return r.ok ? { ok: true, ms: r.ms, image: `data:image/jpeg;base64,${r.jpeg.toString('base64')}` } : r;
@@ -115,6 +123,22 @@ function start(ctx) {
   api = new ApiServer({ controller, getConfig: () => store.config, logger });
 
   controller.on('state', (s) => send('state', s));
+  controller.on('notice', (n) => send('notice', n)); // e.g. tracking stopped by its safety watchdog
+  controller.on('boxes', (b) => send('boxes', b)); // person boxes for the picture overlay (~8 per second while tracking)
+
+  // person detection: pictures from ffmpeg -> neural network (own thread) -> tracking
+  detection = new DetectionService({
+    logger,
+    getConfig: () => store.config,
+    video,
+    manager: controller.tracking,
+    resourcesPath: process.resourcesPath,
+    roots: [...new Set([ctx.appRoot, ctx.bundledRoot])],
+    userDataDir: ctx.userDataDir,
+    fetchImpl: (url, init) => net.fetch(url, init),
+  });
+  detection.on('status', () => controller.markDirty());
+  store.on('change', () => detection.refresh());
 
   // ---- live video: one ffmpeg per camera with an RTSP URL (not in test mode: simulated view) ----
   const syncVideo = () =>
@@ -228,6 +252,7 @@ function start(ctx) {
     await controller.init();
     await api.start();
     syncVideo();
+    detection.refresh();
     createWindow();
     app.on('activate', () => {
       if (!BrowserWindow.getAllWindows().length) createWindow();
@@ -242,6 +267,7 @@ function start(ctx) {
     quitting = true;
     e.preventDefault();
     video.stop();
+    detection.stop();
     Promise.allSettled([api.stop(), controller.shutdown()]).finally(() => app.exit(0));
   });
 }

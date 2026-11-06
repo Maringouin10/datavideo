@@ -7,6 +7,7 @@ import { createBottom } from './views/bottom.js';
 import { openSettings, openUpdate } from './views/dialogs.js';
 
 const updateListeners = new Set();
+const stateListeners = new Set();
 
 const app = {
   state: null,
@@ -19,6 +20,11 @@ const app = {
   },
   stopAll: () => call('stop', {}).then((r) => r && toast('All cameras stopped', 'ok', 1500)),
   focusSmooth: (id) => bottom.focusSmooth(id),
+  openSettings: (tab) => app.state && openSettings(app, tab),
+  onStateChange(fn) {
+    stateListeners.add(fn);
+    return () => stateListeners.delete(fn);
+  },
   onUpdateStatus(fn) {
     updateListeners.add(fn);
     return () => updateListeners.delete(fn);
@@ -45,6 +51,7 @@ function renderChrome(state) {
     srv
       ? chip(srv.listening ? 'ok' : srv.enabled ? 'bad' : '', 'Stream Deck API', srv.listening ? `:${srv.port}${srv.lanAccess ? ' (LAN)' : ''}` : srv.enabled ? 'error' : 'off', srv.error || srv.baseUrl || '')
       : null,
+    state.cameras.some((c) => c.tracking?.on) ? chip('ok', 'Tracking', String(state.cameras.filter((c) => c.tracking?.on).length), 'Cameras following a person') : null,
     state.motion.running ? chip('sim', 'Moving', `${Math.round(state.motion.progress * 100)}%`, state.motion.label) : null,
   ].filter(Boolean)); // replaceChildren(null) would print the text "null"
   // ---- test mode ----
@@ -79,6 +86,7 @@ function renderChrome(state) {
 let frame = 0;
 function render(state) {
   app.state = state;
+  for (const fn of stateListeners) fn(state);
   cancelAnimationFrame(frame);
   frame = requestAnimationFrame(() => {
     renderChrome(state);
@@ -92,6 +100,7 @@ window.ptz.on((msg) => {
   if (msg.type === 'state') render(msg.data);
   else if (msg.type === 'log') bottom.log.add(msg.data);
   else if (msg.type === 'update') for (const fn of updateListeners) fn(msg.data);
+  else if (msg.type === 'notice') toast(msg.data.text, msg.data.level === 'warn' ? 'warn' : 'info', 9000);
 });
 
 async function setTestMode(on) {

@@ -36,6 +36,22 @@ function createSpeedModel({ maxIndex, maxUnitsPerSec, exponent = 1.5, tableUnits
     unitsPerSec(index) {
       return speeds[Math.min(maxIndex, Math.max(1, Math.round(index)))];
     },
+    /** Index whose speed is CLOSEST to `unitsPerSec` (on a log scale). For velocity control, where
+     * rounding up would systematically overshoot. Returns 0 when even index 1 is far too fast. */
+    indexNearest(unitsPerSec) {
+      if (!(unitsPerSec > 0)) return 0;
+      if (unitsPerSec < speeds[1] * 0.5) return 0;
+      let best = 1;
+      let bestErr = Infinity;
+      for (let i = 1; i <= maxIndex; i++) {
+        const err = Math.abs(Math.log(speeds[i] / unitsPerSec));
+        if (err < bestErr) {
+          bestErr = err;
+          best = i;
+        }
+      }
+      return best;
+    },
     /** Smallest index that is at least as fast as `unitsPerSec` (capped at the maximum). */
     indexFor(unitsPerSec) {
       if (!(unitsPerSec > 0)) return 1;

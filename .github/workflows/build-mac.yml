@@ -30,6 +30,10 @@ jobs:
       - run: npm ci
       - name: Extra loopback addresses for the network-scan tests (macOS only has 127.0.0.1)
         run: for i in 2 3 4 5 6 7 8 9; do sudo ifconfig lo0 alias 127.0.0.$i up; done
+      - name: Make sure the person-detector files are there (npm install fetches them; this checks)
+        run: |
+          node tools/fetch-ai.js
+          ls -la build/ai
       - name: Run the tests
         run: npm test
       - name: Download ffmpeg for both Mac architectures (live RTSP video)
@@ -47,6 +51,13 @@ jobs:
             [ "$arch" = x64 ] && f="dist/mac/PTZ Director.app/Contents/Resources/ffmpeg/ffmpeg"
             file "$f"
             codesign --verify --verbose=2 "$f"
+          done
+          # the person detector (model + WebAssembly runtime) and the licences must be inside the app
+          for arch in arm64 x64; do
+            res="dist/mac-$arch/PTZ Director.app/Contents/Resources"
+            [ "$arch" = x64 ] && res="dist/mac/PTZ Director.app/Contents/Resources"
+            ls -la "$res/ai" "$res/licenses"
+            test -s "$res/ai/yolox_nano.onnx" && test -s "$res/ai/ort-wasm-simd-threaded.wasm" && test -s "$res/licenses/YOLOX-LICENSE.txt"
           done
           # the runner is Apple Silicon: actually execute the arm64 copy
           "dist/mac-arm64/PTZ Director.app/Contents/Resources/ffmpeg/ffmpeg" -hide_banner -version | head -1

@@ -262,3 +262,26 @@ test('a busy port is reported, not thrown', async () => {
     await s.close();
   }
 });
+
+test('Stream Deck: person tracking on / off / toggle / framing / lock via URLs', async () => {
+  const s = await makeServer();
+  try {
+    assert.equal((await getJson(`${s.base}/api/camera/cam1/track/on?framing=medium`)).body.result.tracking[0], 'cam1');
+    assert.equal(s.ctl.getState().cameras[0].tracking.framing, 'medium');
+    assert.equal((await getJson(`${s.base}/api/camera/cam1/track/framing/close`)).body.ok, true);
+    assert.equal(s.ctl.getState().cameras[0].tracking.framing, 'close');
+    await sleep(1200);
+    const id = s.ctl.getState().cameras[0].tracking.people[0].id;
+    assert.equal((await getJson(`${s.base}/api/camera/cam1/track/lock/${id}`)).body.result.locked, id);
+    assert.equal((await getJson(`${s.base}/api/camera/cam1/track/lock/auto`)).body.result.locked, null);
+    assert.equal((await getJson(`${s.base}/api/camera/cam1/track`)).body.result.on, false, 'toggle: it was on, now off');
+    assert.equal((await getJson(`${s.base}/api/camera/2/track`)).body.result.on, true);
+    assert.deepEqual((await getJson(`${s.base}/api/track/off`)).body.result.stopped, ['cam2']);
+    assert.equal((await getJson(`${s.base}/api/camera/cam9/track/on`)).status, 404);
+    // listed among the ready-made URLs
+    const urls = (await getJson(`${s.base}/api/endpoints`)).body.groups.flatMap((g) => g.items.map((i) => i.url));
+    assert.ok(urls.some((u) => u.endsWith('/api/camera/cam1/track')) && urls.some((u) => u.endsWith('/api/track/off')));
+  } finally {
+    await s.close();
+  }
+});

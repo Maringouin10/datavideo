@@ -18,11 +18,6 @@ const SCENE = {
   screens: [[-34, 16, 16, 9.5], [0, 19, 22, 12.5], [34, 16, 16, 9.5]],
   lights: Array.from({ length: 13 }, (_, i) => [-72 + i * 12, 38, 3, 2]),
   desk: [0, -9, 56, 9],
-  people: [
-    { az: -20, name: 'HOST', color: '#38bdf8', skin: '#f2c9a5' },
-    { az: 12, name: 'GUEST', color: '#f472b6', skin: '#c99872' },
-    { az: 40, name: 'GUEST 2', color: '#a78bfa', skin: '#e8b48f' },
-  ],
 };
 
 /**
@@ -30,8 +25,9 @@ const SCENE = {
  * @param {number} W @param {number} H  canvas size in pixels
  * @param {{pan:number, tilt:number, zoom:number}} view  pan/tilt in degrees, zoom 0..1
  * @param {number} t  time in seconds (screens animate)
+ * @param {Array<{az:number,el:number,heightDeg:number,widthDeg:number,color:string,skin:string,name:string}>} people  where everybody is now
  */
-export function drawSimView(ctx, W, H, view, t = 0) {
+export function drawSimView(ctx, W, H, view, t = 0, people = []) {
   const fov = fovFor(view.zoom);
   const vfov = fov * (H / W);
   const ppd = W / fov; // pixels per degree
@@ -95,27 +91,30 @@ export function drawSimView(ctx, W, H, view, t = 0) {
     }
   });
 
-  // people behind the desk
-  for (const p of SCENE.people) {
+  // people behind the desk: from the simulated studio (they walk; the main process uses the same positions)
+  for (const p of people) {
     const cx = X(p.az);
-    if (cx < -20 * ppd || cx > W + 20 * ppd) continue;
-    // body
-    ctx.fillStyle = p.color;
+    const bodyW = p.widthDeg * ppd;
+    if (cx < -bodyW * 3 || cx > W + bodyW * 3) continue;
+    const top = Y(p.el + p.heightDeg / 2); // top of the head
+    const bottom = Y(p.el - p.heightDeg / 2); // hidden behind the desk
+    const headR = p.heightDeg * 0.115 * ppd;
+    const shoulderY = top + headR * 2.5;
+    ctx.fillStyle = p.color; // torso: shoulders rounded
     ctx.beginPath();
-    ctx.ellipse(cx, Y(-2.5), 3.4 * ppd, 5.4 * ppd, 0, Math.PI, 0);
+    ctx.ellipse(cx, shoulderY + bodyW * 0.15, bodyW / 2, bodyW * 0.42, 0, Math.PI, 0);
     ctx.fill();
-    ctx.fillRect(cx - 3.4 * ppd, Y(-2.5), 6.8 * ppd, 6 * ppd);
-    // head
-    ctx.fillStyle = p.skin;
+    ctx.fillRect(cx - bodyW / 2, shoulderY + bodyW * 0.15, bodyW, Math.max(0, bottom - shoulderY));
+    ctx.fillStyle = p.skin; // neck + head
+    ctx.fillRect(cx - headR * 0.35, top + headR * 1.7, headR * 0.7, headR * 1.0);
     ctx.beginPath();
-    ctx.arc(cx, Y(4.6), 1.7 * ppd, 0, Math.PI * 2);
+    ctx.arc(cx, top + headR, headR, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#1f1a17';
+    ctx.fillStyle = '#1f1a17'; // hair
     ctx.beginPath();
-    ctx.arc(cx, Y(5.4), 1.75 * ppd, Math.PI, 0);
+    ctx.arc(cx, top + headR * 0.85, headR * 1.03, Math.PI, 0);
     ctx.fill();
-    // name strap
-    ctx.fillStyle = 'rgba(2,6,23,0.75)';
+    ctx.fillStyle = 'rgba(2,6,23,0.75)'; // name strap
     ctx.font = `600 ${Math.max(6, 0.9 * ppd)}px system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.fillText(p.name, cx, Y(-6.6));
@@ -132,4 +131,14 @@ export function drawSimView(ctx, W, H, view, t = 0) {
   ctx.fillRect(dx, dy, dw, dh);
   ctx.fillStyle = 'rgba(34,211,238,0.85)';
   ctx.fillRect(dx, dy + dh * 0.55, dw, Math.max(1, 0.25 * ppd));
+}
+
+/** Where each person is at time t (same formula as src/main/sim/world.js). */
+export function simPeopleAt(world, tSec) {
+  if (!world) return [];
+  return world.people.map((p) => ({
+    ...p,
+    az: p.az0 + p.amp * Math.sin((2 * Math.PI * tSec) / p.period + p.phase),
+    el: p.el,
+  }));
 }

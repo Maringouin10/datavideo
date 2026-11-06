@@ -85,6 +85,9 @@ Only write the keys you want to change; everything else uses the defaults below.
 | `fps` | 15 | Pictures per second in the preview (1–30) |
 | `width` | 960 | Preview width in pixels |
 
+## `tracking`
+Person-following settings (`enabled`, `detectFps`, `minScore`, `videoLatencyMs`, `responseSeconds`, `leadSeconds`, `deadbandPct`, `maxPanDegPerSec`, `maxTiltDegPerSec`, `aimY`, `lostTimeoutMs`, `autoZoomOut`, `framing`). See [TRACKING.md](TRACKING.md).
+
 ## `testMode`
 
 `true` replaces every camera by a simulator (the **🧪 Test mode** button sets it). Nothing is sent to real cameras.

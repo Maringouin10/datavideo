@@ -198,3 +198,88 @@ test('Find path: with admin/admin it finds the stream; a wrong login is reported
     vm.stop();
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// detection output (second ffmpeg output on pipe:3)
+// ---------------------------------------------------------------------------------------------
+
+const { RawFrameSplitter, DETECT_FRAME_BYTES } = require('../src/main/video/video');
+
+test('RawFrameSplitter cuts fixed-size frames from arbitrary chunks', () => {
+  const s = new RawFrameSplitter(10);
+  const stream = Buffer.from(Array.from({ length: 35 }, (_, i) => i));
+  const frames = [];
+  for (let i = 0; i < stream.length; i += 7) frames.push(...s.push(stream.subarray(i, i + 7)));
+  assert.equal(frames.length, 3);
+  assert.deepEqual([...frames[1]], [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+});
+
+test('ffmpegArgs with detect adds a letterboxed RGB output on pipe:3 and leaves the normal output as is', () => {
+  const plain = ffmpegArgs('rtsp://10.0.0.5/live/av1');
+  assert.ok(!plain.includes('pipe:3') && plain.includes('-vf'), 'unchanged when detection is off');
+  const d = ffmpegArgs('rtsp://10.0.0.5/live/av1', { detect: true, detectFps: 6, fps: 12, width: 800 });
+  assert.ok(d.includes('pipe:3') && d.includes('pipe:1'));
+  const graph = d[d.indexOf('-filter_complex') + 1];
+  assert.match(graph, /split=2/);
+  assert.match(graph, /scale=800:-2,fps=12/);
+  assert.match(graph, /fps=6,scale=416:234.*pad=416:416:0:91:color=0x727272/, '16:9 letterbox: bars of 91 px above and below');
+  assert.deepEqual(d.slice(d.indexOf('pipe:3') - 6, d.indexOf('pipe:3') + 1).filter((x) => x === 'rawvideo' || x === 'rgb24'), ['rawvideo', 'rgb24']);
+});
+
+test('real ffmpeg: one process delivers JPEG pictures AND 416x416 detection frames', { skip: !systemFfmpeg && 'ffmpeg not installed' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ff-'));
+  const clip = path.join(dir, 'clip.mp4');
+  execFileSync(systemFfmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=25', '-t', '20', '-pix_fmt', 'yuv420p', clip]);
+  const vm = new VideoManager({ logger: logger(), ffmpeg: systemFfmpeg, options: { fps: 10, width: 640, detect: true, detectFps: 8 } });
+  const jpegs = [];
+  const raws = [];
+  vm.on('frame', (id, f) => jpegs.push(f));
+  vm.on('detectionFrame', (id, f) => raws.push(f));
+  try {
+    vm.setDetectionWanted('cam1', true);
+    vm.sync([{ id: 'cam1', url: clip, active: true }]);
+    await sleep(3500);
+    assert.ok(jpegs.length >= 5, `JPEG pictures: ${jpegs.length}`);
+    assert.ok(raws.length >= 5, `detection frames: ${raws.length}`);
+    assert.equal(raws[0].length, DETECT_FRAME_BYTES);
+    // the 16:9 picture is centred with 91 grey rows above and below
+    const px = (f, x, y) => [...f.subarray((y * 416 + x) * 3, (y * 416 + x) * 3 + 3)];
+    assert.deepEqual(px(raws[2], 200, 10), [114, 114, 114], 'top bar is grey');
+    assert.deepEqual(px(raws[2], 200, 405), [114, 114, 114], 'bottom bar is grey');
+    assert.notDeepEqual(px(raws[2], 200, 200), [114, 114, 114], 'the picture is in the middle');
+    // frames are only copied while tracking wants them
+    vm.setDetectionWanted('cam1', false);
+    const before = raws.length;
+    await sleep(1200);
+    assert.equal(raws.length, before, 'no detection frames while nobody tracks');
+    assert.ok(jpegs.length > 8, 'the normal picture keeps flowing');
+  } finally {
+    vm.stop();
+  }
+});
+
+test('detection output is per camera and only while tracking wants it (other cameras are untouched)', { skip: !systemFfmpeg && 'ffmpeg not installed' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ff-'));
+  const clip = path.join(dir, 'clip.mp4');
+  execFileSync(systemFfmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=25', '-t', '20', '-pix_fmt', 'yuv420p', clip]);
+  const spawned = [];
+  const spy = (cmd, args, opts) => (spawned.push(args.includes('pipe:3') ? 'detect' : 'plain'), require('node:child_process').spawn(cmd, args, opts));
+  const vm = new VideoManager({ logger: logger(), ffmpeg: systemFfmpeg, spawnImpl: spy, options: { fps: 10, width: 640, detectAvailable: true, detectFps: 8 } });
+  const raws = [];
+  vm.on('detectionFrame', (id, f) => raws.push(id));
+  try {
+    vm.sync([{ id: 'a', url: clip, active: true }, { id: 'b', url: clip, active: true }]);
+    await sleep(1500);
+    assert.deepEqual(spawned, ['plain', 'plain'], 'nobody tracks: the normal ffmpeg command');
+    assert.equal(raws.length, 0);
+    vm.setDetectionWanted('a', true); // camera a starts tracking: only its stream restarts
+    await sleep(2500);
+    assert.deepEqual(spawned, ['plain', 'plain', 'detect']);
+    assert.ok(raws.length >= 4 && raws.every((id) => id === 'a'), `detection frames for a only: ${raws.length}`);
+    vm.setDetectionWanted('a', false); // back to the plain command
+    await sleep(1500);
+    assert.equal(spawned.at(-1), 'plain');
+  } finally {
+    vm.stop();
+  }
+});

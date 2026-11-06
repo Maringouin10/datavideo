@@ -56,6 +56,9 @@ Add `&wait=1` to a scene or smooth request to get the reply only when the move h
 
 Easing names: `linear`, `easeInOutSine`, `easeInOutQuad`, `easeInOutCubic`, `easeInOutQuart`, `smootherstep`, `easeOutCubic`, `easeInCubic`.
 
+## Tracking endpoints
+`/api/camera/:cam/track`, `/track/on`, `/track/off`, `/track/framing/:framing`, `/track/lock/:id`, and `/api/track/off` (all cameras). See [TRACKING.md](TRACKING.md).
+
 ## WebSocket
 
 ```json
