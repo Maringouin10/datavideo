@@ -167,7 +167,7 @@ function createCard(cam, app) {
       ...(c.jogging ? [h('span', { class: 'badge moving', text: 'joystick' })] : []),
       ...(!c.enabled ? [h('span', { class: 'badge', text: 'disabled' })] : []),
     );
-    error.textContent = !c.online && c.enabled ? `Camera not responding${c.error ? `: ${c.error}` : ''}` : '';
+    error.textContent = !c.online && c.enabled ? `No answer from the camera${c.error ? `: ${c.error}` : ''}` : '';
 
     const p = c.position;
     const L = c.limits;

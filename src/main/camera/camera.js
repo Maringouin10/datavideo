@@ -143,8 +143,15 @@ class Camera extends EventEmitter {
         this.misses = 0;
       })
       .catch(() => {
+        // A camera that keeps talking (ACKs, partial answers) is alive even if this particular
+        // position request was not answered completely: only silence counts as a miss.
+        if (Date.now() - this.lastSeen < interval * 3 + 600) return;
         this.misses++;
-        if (this.misses >= 3) this._setOnline(false, 'no reply to position inquiry');
+        if (this.misses >= 3) {
+          this._setOnline(false, this.everHeard
+            ? 'no reply any more'
+            : 'no reply to position requests (control commands are still sent – see the Log tab)');
+        }
       })
       .finally(() => {
         if (this.started) this.pollTimer = setTimeout(() => this._poll(), interval);
@@ -152,7 +159,14 @@ class Camera extends EventEmitter {
   }
 
   _setOnline(online, reason) {
-    if (this.online === online) return;
+    if (this.online === online) {
+      // already offline (e.g. never answered): still record WHY, so the UI can explain it
+      if (!online && reason && this.error !== reason) {
+        this.error = reason;
+        this.emit('change');
+      }
+      return;
+    }
     this.online = online;
     if (online) {
       this.error = null;
@@ -180,6 +194,9 @@ class Camera extends EventEmitter {
   _onMessage(msg) {
     this.stats.received++;
     this.lastSeen = Date.now();
+    this.everHeard = true;
+    this.misses = 0;
+    this._setOnline(true);
     this.log.debug(`<- ${V.toHex(msg)}`);
     const r = V.parseReply(msg);
     switch (r.kind) {
@@ -187,6 +204,7 @@ class Camera extends EventEmitter {
         this._onPosition({ pan: r.pan, tilt: r.tilt }, 'panTilt');
         break;
       case 'zoom':
+        this.zoomSilent = 0;
         this._onPosition({ zoom: r.zoom }, 'zoom');
         break;
       case 'error':
@@ -195,6 +213,11 @@ class Camera extends EventEmitter {
         if (r.code === 0x04) break;
         if (r.code === 0x03) this.warnOnce('full', 'camera command buffer full – lower smooth.tickHz if this repeats');
         else this.warnOnce(`err${r.code}`, `camera reported: ${r.name}`);
+        break;
+      case 'unknown':
+        // Not a reply format we know: log the raw bytes once so a firmware difference can be
+        // diagnosed from the Log tab.
+        this.warnOnce(`unknown:${msg.length}:${msg[1]}`, `unrecognised reply from the camera: ${V.toHex(msg)}`, 60000);
         break;
       default:
         break; // ACK / completion need no action
@@ -233,6 +256,18 @@ class Camera extends EventEmitter {
       const waiter = { got: {}, resolve, reject, timer: null };
       waiter.timer = setTimeout(() => {
         this.waiters.delete(waiter);
+        if (waiter.got.panTilt) {
+          // Pan/tilt answered but zoom did not: some firmwares ignore the zoom inquiry over IP.
+          this.zoomSilent = (this.zoomSilent || 0) + 1;
+          if (this.zoomSilent >= 3) this.warnOnce('zoomsilent', 'the camera answers pan/tilt but not zoom position requests – zoom is shown from the last command', 60000);
+          const zoom = this._reported.zoom ?? this.commanded?.zoom ?? this.config.limits.zoom[0];
+          const pos = { ...waiter.got.panTilt, zoom };
+          this.position = pos;
+          this.positionAt = performance.now();
+          this.emit('change');
+          resolve(pos);
+          return;
+        }
         reject(new Error(`${this.id}: no position reply within ${timeoutMs} ms`));
       }, timeoutMs);
       this.waiters.add(waiter);
