@@ -15,7 +15,8 @@ const { createNetworkTransport } = require('../visca/transport');
 const CANDIDATES = Object.freeze([
   { protocol: 'visca-udp', port: 52381 }, // Sony-style VISCA over IP
   { protocol: 'visca-tcp', port: 5678 }, // common raw-TCP port (PTZOptics & many OEMs)
-  { protocol: 'visca-udp-raw', port: 1259 }, // common raw-UDP port
+  { protocol: 'visca-udp-raw', port: 1259 }, // common raw-UDP port; Datavideo PTC-140 reports VISCA on 1259
+  { protocol: 'visca-tcp', port: 1259 },
   { protocol: 'visca-tcp', port: 5002 }, // Datavideo's network control port on some models
   { protocol: 'visca-udp-raw', port: 5002 },
   { protocol: 'visca-udp', port: 1259 },

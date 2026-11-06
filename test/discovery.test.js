@@ -69,3 +69,67 @@ test('findCameras: finds VISCA cameras on each protocol, merges ONVIF names, ign
     await Promise.all(servers.map((s) => s.close()));
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// Datavideo web API (answers modelled on a real PTC-140 capture)
+// ---------------------------------------------------------------------------------------------
+
+const http = require('node:http');
+const { queryDatavideo } = require('../src/main/camera/datavideo');
+
+function fakeDatavideoHttp(host, port, { viscaPort = 1259 } = {}) {
+  const answers = {
+    GetDevAttr: { szDevName: 'PTC-140', wRtspPort: 554, wRtmpPort: 1935, wSoapPort: 1936, wDataPort: 3000 },
+    NetWork: { stNetPort: { wPortWs: 8088, wPortWeb: 80, wPortRtsp: 554, wPortRtmp: 1935, wPortVisca: viscaPort, wPortOnvif: 2000 }, stEth: [{ szIPAddr: host }] },
+    QueryStreamName: { stMaster: { abEnable: 1, szStreamName: 'live/av0' }, stSlave: { abEnable: 1, szStreamName: 'live/av1' }, stMobile: { abEnable: 0 } },
+  };
+  const srv = http.createServer((req, res) => {
+    const cmd = new URL(req.url, 'http://x').searchParams.get('szCmd') || '';
+    const key = Object.keys(answers).find((k) => cmd.includes(k));
+    res.end(JSON.stringify(key ? { nRetVal: 0, stValue: answers[key] } : { nRetVal: -1 }));
+  });
+  return new Promise((r) => srv.listen(port, host, () => r(srv)));
+}
+
+test('queryDatavideo reads model, VISCA port and RTSP address (secondary stream for the preview)', async () => {
+  const srv = await fakeDatavideoHttp('127.0.0.7', 8081);
+  try {
+    assert.deepEqual(await queryDatavideo('127.0.0.7', { port: 8081 }), {
+      model: 'PTC-140',
+      viscaPort: 1259,
+      rtspPort: 554,
+      streams: { main: 'live/av0', sub: 'live/av1' },
+      videoUrl: 'rtsp://127.0.0.7:554/live/av1',
+    });
+    assert.equal(await queryDatavideo('127.0.0.9', { port: 8081, timeoutMs: 500 }).catch(() => null), null, 'nothing there');
+  } finally {
+    srv.close();
+  }
+});
+
+test('findCameras: an ONVIF-only Datavideo camera is fully configured from its own API (VISCA on TCP 1259)', async () => {
+  const visca = await startViscaServer({ protocol: 'visca-tcp', host: '127.0.0.8', port: 1259 });
+  const web = await fakeDatavideoHttp('127.0.0.8', 8081);
+  const onvif = dgram.createSocket('udp4');
+  onvif.on('message', (msg, rinfo) => onvif.send(PROBE_MATCH.replace(/192\.168\.1\.50/g, '127.0.0.8'), rinfo.port, rinfo.address));
+  await new Promise((r) => onvif.bind(3702, '127.0.0.5', r));
+  try {
+    const r = await findCameras({
+      hosts: ['127.0.0.8'],
+      timeoutMs: 1000,
+      onvifTarget: { address: '127.0.0.5', port: 3702 },
+      udpPorts: [],
+      tcpPorts: [], // the sweep does not try 1259: only the camera's own API can tell us
+      datavideo: { port: 8081 },
+    });
+    assert.equal(r.cameras.length, 1);
+    const c = r.cameras[0];
+    assert.equal(c.model, 'PTC-140');
+    assert.deepEqual({ protocol: c.visca.protocol, port: c.visca.port }, { protocol: 'visca-tcp', port: 1259 });
+    assert.equal(c.videoUrl, 'rtsp://127.0.0.8:554/live/av1');
+  } finally {
+    onvif.close();
+    web.close();
+    await visca.close();
+  }
+});

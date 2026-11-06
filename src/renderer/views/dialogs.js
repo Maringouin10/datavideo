@@ -248,6 +248,7 @@ export function openSettings(app) {
       h('td', { class: 'mono', text: c.ip }),
       h('td', { text: [c.name, c.model && c.model !== c.name ? c.model : null].filter(Boolean).join(' · ') || '—' }),
       h('td', { text: c.visca ? `${c.visca.protocol} : ${c.visca.port}` : 'ONVIF only – press Detect after adding' }),
+      h('td', { class: 'mono', text: c.videoUrl ? c.videoUrl.replace(/^rtsp:\/\/[^/]+/, '') : '' }),
       h('td', { class: 'note', text: c.configured ? 'already in the list' : '' })));
     const add = h('button', {
       class: 'btn small primary',
@@ -273,6 +274,7 @@ export function openSettings(app) {
               f.protocol.value = c.visca.protocol;
               f.port.value = c.visca.port;
             }
+            if (c.videoUrl && !f.videoUrl.value.trim()) f.videoUrl.value = c.videoUrl;
           }
           scanBox.hidden = true;
           toast(`${chosen.length} camera(s) filled in${reused ? ` (${reused} replacing addresses that did not answer)` : ''} – press Save`, 'ok', 7000);
@@ -281,7 +283,7 @@ export function openSettings(app) {
     });
     scanBox.replaceChildren(
       h('div', { class: 'note' }, `Found ${r.cameras.length} camera(s). ${where}`),
-      h('table', {}, h('thead', {}, h('tr', {}, ...['', 'IP', 'Name / model', 'Control', ''].map((t) => h('th', { text: t })))), h('tbody', {}, ...rows)),
+      h('table', {}, h('thead', {}, h('tr', {}, ...['', 'IP', 'Name / model', 'Control', 'Video', ''].map((t) => h('th', { text: t })))), h('tbody', {}, ...rows)),
       h('div', { class: 'row', style: { display: 'flex', gap: '8px', marginTop: '8px' } }, add, h('button', { class: 'btn small ghost', text: 'Close', on: { click: () => (scanBox.hidden = true) } })));
   }
 

@@ -75,12 +75,12 @@ function explainError(text) {
 }
 
 /**
- * Usual RTSP paths of PTZ cameras. Datavideo does not publish the PTC-145T one, so "Find path"
- * tries these; the camera's web page remains the authoritative source.
+ * Usual RTSP paths of PTZ cameras, tried by "Find path". Datavideo cameras use live/av0 (main
+ * stream) and live/av1 (lighter secondary stream, preferred for the preview) – seen on a PTC-140.
  */
 const COMMON_RTSP_PATHS = Object.freeze([
-  '/live/av0', '/1', '/stream1', '/live', '/h264', '/live/main', '/11', '/ch01', '/live/ch00_0',
-  '/media/video1', '/live/av1', '/2', '/stream0', '/video1', '/av0_0',
+  '/live/av1', '/live/av0', '/1', '/stream1', '/live', '/h264', '/live/main', '/11', '/ch01', '/live/ch00_0',
+  '/media/video1', '/2', '/stream0', '/video1', '/av0_0',
 ]);
 
 /** Hide the password in rtsp://user:pass@host/... for logs and the UI. */

@@ -41,7 +41,7 @@ Commands are identical on macOS (Terminal) and Windows (PowerShell or Command Pr
 
 ### First steps
 
-1. **Settings → Cameras → 🔍 Find cameras**: scans the local network (ONVIF discovery + a VISCA query to every address of your /24 network, ~3 s), lists the PTZ cameras with their control protocol already detected; tick them and **Add selected**. Or enter an IP address yourself and press **Detect**. Detect tries the usual VISCA-over-IP variants (UDP 52381 with Sony header, TCP 5678, UDP 1259, port 5002) and fills in the one that answers. Make sure *VISCA over IP* is enabled in the camera's web page.
+1. **Settings → Cameras → 🔍 Find cameras**: scans the local network (ONVIF discovery + a VISCA query to every address of your /24 network, ~3 s), lists the PTZ cameras with their control protocol already detected; tick them and **Add selected**. Datavideo cameras are then asked for their own settings (model, VISCA port, RTSP stream names), so control **and** video are filled in automatically. Or enter an IP address yourself and press **Detect**. Detect tries the usual VISCA-over-IP variants (UDP 52381 with Sony header, TCP 5678, UDP 1259, port 5002) and fills in the one that answers. Make sure *VISCA over IP* is enabled in the camera's web page.
 2. Point the cameras with the joystick on each card (or the camera remote).
 3. **Edit scenes → 📷 Save positions** on a scene stores where every camera is now. **+ New scene** creates one from the current positions.
 4. Click a scene (or press its number key **1–9**). **Esc** stops every camera.
@@ -169,7 +169,7 @@ The app has **no runtime npm dependencies** (only Electron), which is what makes
 
 These could not be verified without a PTC-145T on the bench. They are all configurable:
 
-- **VISCA-over-IP port/variant.** Datavideo lists "VISCA over IP" for the PTC-145T but does not publish the port. Use **Detect**.
+- **VISCA-over-IP port/variant.** A PTC-140's own web API reports VISCA on port **1259** and RTSP streams `live/av0` (main) / `live/av1` (lighter); *Find cameras* reads these automatically. Other models/firmwares may differ: use **Detect**.
 - **Position scale.** The defaults assume the common VISCA scale (14.4 units per degree, zoom 0–16384). If the degree read-out looks wrong, adjust `motion.panUnitsPerDegree` / `limits`.
 - **Speed curve.** The mapping from VISCA speed index to °/s is modelled (Datavideo specifies 0.1–60 °/s pan, 0.1–30 °/s tilt). Closed-loop tracking corrects for modest errors. If moves lag or overshoot, see the tuning section in [docs/SMOOTH-TO-POINT.md](docs/SMOOTH-TO-POINT.md).
 - **DVIP** (Datavideo's own IP protocol) is **not** implemented: its specification is only distributed as a Datavideo PDF that could not be obtained. The camera's VISCA over IP is used instead. A DVIP transport can be added next to `src/main/visca/transport.js` if needed.

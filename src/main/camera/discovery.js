@@ -23,6 +23,8 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const V = require('../visca/commands');
 const framing = require('../visca/framing');
+const { queryDatavideo } = require('./datavideo');
+const { probeCamera } = require('./probe');
 
 const WS_DISCOVERY = { address: '239.255.255.250', port: 3702 };
 
@@ -210,8 +212,11 @@ async function findCameras({
   timeoutMs = 2500,
   onvif = true,
   onvifTarget,
-  udpPorts = [{ port: 52381, framed: true }, { port: 1259, framed: false }],
-  tcpPorts = [5678],
+  // 1259 is the VISCA port Datavideo cameras report (PTC-140 web API); 52381 / 5678 are the
+  // other common VISCA-over-IP conventions
+  udpPorts = [{ port: 52381, framed: true }, { port: 1259, framed: false }, { port: 1259, framed: true }],
+  tcpPorts = [5678, 1259],
+  datavideo = { port: 80 },
 } = {}) {
   const networks = localNetworks();
   const targets = hosts || networks.flatMap((n) => n.hosts);
@@ -234,6 +239,25 @@ async function findCameras({
       if (!e.visca) e.visca = v;
     }
   }
+  // Datavideo cameras describe themselves (model, real VISCA port, RTSP stream names)
+  if (datavideo) {
+    await Promise.all([...byIp.values()].map(async (e) => {
+      const info = await queryDatavideo(e.ip, { port: datavideo.port, timeoutMs: 2500 }).catch(() => null);
+      if (!info) return;
+      e.datavideo = info;
+      e.model = info.model || e.model;
+      e.videoUrl = info.videoUrl;
+      // found by ONVIF only, or on another port than the one the camera reports: ask that port
+      if (info.viscaPort && (!e.visca || e.visca.port !== info.viscaPort)) {
+        const pr = await probeCamera(e.ip, {
+          timeoutMs: 900,
+          candidates: [{ protocol: 'visca-udp-raw', port: info.viscaPort }, { protocol: 'visca-tcp', port: info.viscaPort }, { protocol: 'visca-udp', port: info.viscaPort }],
+        }).catch(() => null);
+        if (pr?.found) e.visca = { protocol: pr.found.protocol, port: pr.found.port, position: pr.found.position };
+      }
+    }));
+  }
+
   const cameras = [...byIp.values()].sort((a, b) => ipToInt(a.ip) - ipToInt(b.ip));
   const scannedWhere = hosts ? ['the addresses in PTZ_SCAN_HOSTS'] : networks.map((n) => `${n.address}/24 (${n.iface})`);
   return { networks: scannedWhere, scanned: targets.length, cameras };
