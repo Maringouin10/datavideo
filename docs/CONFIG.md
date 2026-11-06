@@ -103,5 +103,6 @@ Only write the keys you want to change; everything else uses the defaults below.
 | `PTZ_USER_DATA` | Folder for settings and downloaded updates (portable setups) |
 | `PTZ_SIMULATE=1` | Same as `--simulate`: every camera is simulated |
 | `PTZ_NO_OVERLAY=1` | Ignore downloaded updates and run the installed code |
+| `PTZ_SCAN_HOSTS` | Comma-separated addresses for **Find cameras** to scan instead of the local network |
 | `PTZ_FFMPEG` | Path of the ffmpeg to use |
 | `GITHUB_TOKEN` | Used when `update.token` is empty |

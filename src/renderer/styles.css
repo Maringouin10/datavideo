@@ -307,3 +307,6 @@ label.inline { display: inline-flex; align-items: center; gap: 7px; color: var(-
 .vfps:empty { display: none; }
 .login { display: flex; gap: 6px; }
 .login .input { width: 100%; min-width: 70px; }
+
+.scan { background: rgba(99, 102, 241, 0.07); border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; }
+.scan .note.warn { color: #fcd34d; }

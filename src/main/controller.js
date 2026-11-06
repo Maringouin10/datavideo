@@ -17,6 +17,7 @@ const { Camera } = require('./camera/camera');
 const { MotionEngine } = require('./motion/engine');
 const { listEasings, EASINGS } = require('./motion/easing');
 const { probeCamera } = require('./camera/probe');
+const { findCameras } = require('./camera/discovery');
 const { PROTOCOLS } = require('./visca/transport');
 const { slug } = require('./config');
 
@@ -489,6 +490,18 @@ const ACTIONS = {
   reloadConfig() {
     this.store.load();
     return { warnings: this.store.warnings };
+  },
+
+  /** Scan the local network for PTZ cameras (ONVIF discovery + VISCA sweep). */
+  async findCameras() {
+    this.log.info('scanning the local network for cameras…');
+    // PTZ_SCAN_HOSTS="10.1.2.3,10.1.2.4": scan these addresses instead (cameras on another network)
+    const hosts = process.env.PTZ_SCAN_HOSTS ? process.env.PTZ_SCAN_HOSTS.split(',').map((h) => h.trim()).filter(Boolean) : undefined;
+    const r = await findCameras({ timeoutMs: 2500, hosts });
+    const configured = new Set(this.config.cameras.map((c) => c.ip));
+    for (const c of r.cameras) c.configured = configured.has(c.ip);
+    this.log.info(`scan done: ${r.cameras.length} camera(s) among ${r.scanned} addresses (${r.networks.join(', ') || 'no network'})`);
+    return r;
   },
 
   async probeCamera(p) {

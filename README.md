@@ -41,7 +41,7 @@ Commands are identical on macOS (Terminal) and Windows (PowerShell or Command Pr
 
 ### First steps
 
-1. **Settings → Cameras**: enter each camera's IP address and press **Detect**. Detect tries the usual VISCA-over-IP variants (UDP 52381 with Sony header, TCP 5678, UDP 1259, port 5002) and fills in the one that answers. Make sure *VISCA over IP* is enabled in the camera's web page.
+1. **Settings → Cameras → 🔍 Find cameras**: scans the local network (ONVIF discovery + a VISCA query to every address of your /24 network, ~3 s), lists the PTZ cameras with their control protocol already detected; tick them and **Add selected**. Or enter an IP address yourself and press **Detect**. Detect tries the usual VISCA-over-IP variants (UDP 52381 with Sony header, TCP 5678, UDP 1259, port 5002) and fills in the one that answers. Make sure *VISCA over IP* is enabled in the camera's web page.
 2. Point the cameras with the joystick on each card (or the camera remote).
 3. **Edit scenes → 📷 Save positions** on a scene stores where every camera is now. **+ New scene** creates one from the current positions.
 4. Click a scene (or press its number key **1–9**). **Esc** stops every camera.

@@ -221,9 +221,75 @@ export function openSettings(app) {
   };
   const camFields = new Set();
   st.cameraSettings.forEach(addRow);
+  // ---- network scan ----
+  const scanBox = h('div', { class: 'scan', hidden: true });
+  const nextId = () => {
+    const ids = new Set([...camFields].map((f) => f.id));
+    let n = 1;
+    while (ids.has(`cam${n}`)) n++;
+    return n;
+  };
+  async function scan() {
+    scanBox.hidden = false;
+    scanBox.replaceChildren(h('div', { class: 'note', text: 'Scanning the local network (ONVIF + VISCA on every address)… about 3 seconds.' }));
+    const r = await call('findCameras');
+    if (!r) {
+      scanBox.hidden = true;
+      return;
+    }
+    const where = r.networks.length ? `Scanned ${r.scanned} addresses on ${r.networks.join(', ')}.` : 'No local network found – is this computer connected?';
+    if (!r.cameras.length) {
+      scanBox.replaceChildren(h('div', { class: 'note warn' }, `No camera answered. ${where} Check that the cameras are powered, on the same network as this computer, and that VISCA over IP / ONVIF are enabled in their web page.`));
+      return;
+    }
+    const picks = r.cameras.map((c) => ({ c, box: h('input', { type: 'checkbox', checked: !c.configured && !!c.visca }) }));
+    const rows = picks.map(({ c, box }) => h('tr', {},
+      h('td', {}, box),
+      h('td', { class: 'mono', text: c.ip }),
+      h('td', { text: [c.name, c.model && c.model !== c.name ? c.model : null].filter(Boolean).join(' · ') || '—' }),
+      h('td', { text: c.visca ? `${c.visca.protocol} : ${c.visca.port}` : 'ONVIF only – press Detect after adding' }),
+      h('td', { class: 'note', text: c.configured ? 'already in the list' : '' })));
+    const add = h('button', {
+      class: 'btn small primary',
+      text: 'Add selected',
+      on: {
+        click: () => {
+          const chosen = picks.filter((p) => p.box.checked).map((p) => p.c);
+          const found = new Set(r.cameras.map((c) => c.ip));
+          // rows whose address did not answer (e.g. the example IPs) are reused first
+          const reusable = [...camFields].filter((f) => !found.has(f.ip.value.trim()));
+          let reused = 0;
+          for (const c of chosen) {
+            let f = reusable.shift();
+            if (f) reused++;
+            else {
+              const n = nextId();
+              addRow({ id: `cam${n}`, name: `Cam ${n}`, protocol: 'visca-udp', port: 52381 });
+              f = [...camFields].at(-1);
+            }
+            f.ip.value = c.ip;
+            if (c.name && /^Cam \d+$/.test(f.name.value)) f.name.value = c.name;
+            if (c.visca) {
+              f.protocol.value = c.visca.protocol;
+              f.port.value = c.visca.port;
+            }
+          }
+          scanBox.hidden = true;
+          toast(`${chosen.length} camera(s) filled in${reused ? ` (${reused} replacing addresses that did not answer)` : ''} – press Save`, 'ok', 7000);
+        },
+      },
+    });
+    scanBox.replaceChildren(
+      h('div', { class: 'note' }, `Found ${r.cameras.length} camera(s). ${where}`),
+      h('table', {}, h('thead', {}, h('tr', {}, ...['', 'IP', 'Name / model', 'Control', ''].map((t) => h('th', { text: t })))), h('tbody', {}, ...rows)),
+      h('div', { class: 'row', style: { display: 'flex', gap: '8px', marginTop: '8px' } }, add, h('button', { class: 'btn small ghost', text: 'Close', on: { click: () => (scanBox.hidden = true) } })));
+  }
+
   pages.Cameras = h('div', {},
+    scanBox,
     h('table', {}, h('thead', {}, h('tr', {}, ...['Name', 'IP address', 'Protocol', 'Port', 'On', 'Sim', '', ''].map((t) => h('th', { text: t })))), camRows),
     h('div', { class: 'row', style: { display: 'flex', gap: '8px', marginTop: '10px' } },
+      h('button', { class: 'btn small primary', text: '🔍 Find cameras', title: 'Scan the local network for PTZ cameras', on: { click: () => scan() } }),
       h('button', { class: 'btn small', text: '+ Add camera', on: { click: () => {
         const ids = new Set([...camFields].map((f) => f.id));
         let n = camFields.size + 1;
