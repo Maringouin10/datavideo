@@ -61,13 +61,16 @@ jobs:
           done
           # the runner is Apple Silicon: actually execute the arm64 copy
           "dist/mac-arm64/PTZ Director.app/Contents/Resources/ffmpeg/ffmpeg" -hide_banner -version | head -1
+      # pushes to main: the .dmg as a run artifact (kept 7 days: artifacts count against the account's
+      # storage quota, which once filled up and blocked the build). Tags go to the Release instead,
+      # whose files do not count against that quota.
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: PTZ-Director-macOS
-          path: |
-            dist/*.dmg
-            dist/*-mac.zip
+          path: dist/*.dmg
           if-no-files-found: error
+          retention-days: 7
       - name: Attach to the GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
