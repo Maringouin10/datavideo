@@ -31,8 +31,14 @@ test('the camera turns to a person standing 20 degrees to the right, then holds 
     const before = deg(head);
     await sleep(1500);
     assert.ok(Math.abs(deg(head) - before) < 0.8, 'at rest once centred (no creeping)');
-    assert.equal(mgr.status('cam1').status, 'tracking');
-    assert.equal(mgr.status('cam1').people.length >= 1, true);
+    // a single picture can miss the person (simulated detector dropout, ~3 %): the status then reads
+    // 'searching' for that one picture. Judge it over the next second.
+    let tracking = false;
+    for (let i = 0; i < 10 && !tracking; i++) {
+      tracking = mgr.status('cam1').status === 'tracking' && mgr.status('cam1').people.length >= 1;
+      if (!tracking) await sleep(100);
+    }
+    assert.ok(tracking, `status ${mgr.status('cam1').status}`);
   } finally {
     stop();
   }
@@ -102,9 +108,12 @@ test('lock: following a chosen guest instead of the most prominent person', asyn
   const { rig, mgr, stop } = await setup([person({ id: 'host', az0: 0, heightDeg: 16, widthDeg: 7 }), person({ id: 'guest', az0: 17, heightDeg: 12, widthDeg: 5 })]);
   try {
     mgr.start('cam1');
-    await sleep(1500);
-    const people = mgr.status('cam1').people;
-    const guest = people.find((p) => p.x + p.w / 2 > 0.65);
+    // the simulated detector misses ~3 % of the pictures, like a real one: wait for a picture with both
+    let guest = null;
+    for (let t = 0; t < 40 && !guest; t++) {
+      await sleep(t < 15 ? 100 : 150);
+      guest = mgr.status('cam1').people.find((p) => p.x + p.w / 2 > 0.65);
+    }
     assert.ok(guest, 'both people are listed with ids');
     mgr.lock('cam1', guest.id);
     await sleep(5500);
@@ -148,7 +157,8 @@ test('two cameras track independently; boxes are emitted for the UI', async () =
     assert.equal(mgr.isTracking('cam1'), true);
     assert.equal(mgr.isTracking('cam2'), false);
     assert.ok(boxes.length > 5 && boxes.every((b) => b.camera === 'cam1'));
-    assert.ok(boxes.at(-1).boxes.some((b) => b.target && b.visible));
+    // one picture can miss the person (simulated detector dropout): judge the last few
+    assert.ok(boxes.slice(-5).some((m) => m.boxes.some((b) => b.target && b.visible)), 'the followed person is shown in the latest pictures');
     assert.ok(deg(rig.head('cam1')) < -3, 'cam1 turned left');
     assert.equal(rig.head('cam2').pan.pos, 0, 'cam2 untouched');
   } finally {
