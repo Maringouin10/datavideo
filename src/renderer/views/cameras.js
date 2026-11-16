@@ -113,7 +113,12 @@ function createCard(cam, app) {
       canvas.height = 540;
     }
     const people = simWorld ? simPeopleAt(simWorld, simWorld.tSec + (performance.now() - simWorld.receivedAt) / 1000) : [];
-    drawSimView(ctx, canvas.width, canvas.height, simShown, now / 1000, people);
+    drawSimView(ctx, canvas.width, canvas.height, simShown, now / 1000, simWorld?.lights === false ? [] : people);
+    if (simWorld?.lights === false) {
+      // test mode "lights off": a blackout (After Black rehearsal)
+      ctx.fillStyle = 'rgba(0,0,0,0.93)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     simLoop = requestAnimationFrame(simFrame);
   };
 

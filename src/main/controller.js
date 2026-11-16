@@ -19,6 +19,7 @@ const { listEasings, EASINGS } = require('./motion/easing');
 const { probeCamera } = require('./camera/probe');
 const { findCameras } = require('./camera/discovery');
 const { TrackingManager } = require('./tracking/manager');
+const { AfterBlackManager } = require('./afterblack/afterblack');
 const { FRAMING } = require('./tracking/follow');
 const { PROTOCOLS } = require('./visca/transport');
 const { slug } = require('./config');
@@ -31,6 +32,9 @@ class ActionError extends Error {
 }
 
 const isNum = (v) => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
+const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+const yes = (v) => v === true || v === 'true' || v === '1' || v === 1 || v === 'on';
+const rounded = (pos) => ({ pan: Math.round(pos.pan), tilt: Math.round(pos.tilt), zoom: Math.round(pos.zoom) });
 
 class Controller extends EventEmitter {
   /**
@@ -63,6 +67,23 @@ class Controller extends EventEmitter {
     this.tracking.on('change', () => this.markDirty());
     this.tracking.on('boxes', (b) => this.emit('boxes', b));
     this.tracking.on('stopped', (n) => this.emit('notice', { level: 'warn', text: `${this.cameras.get(n.camera)?.config.name || n.camera}: tracking stopped – ${n.reason}` }));
+
+    // After Black: its own moves go straight to the engine (they must not cancel After Black itself)
+    this.afterBlack = new AfterBlackManager({
+      getCamera: (id) => this.cameras.get(id),
+      getSettings: () => this.config.afterBlack,
+      getFull: (id) => this.config.afterBlack.positions[id] || null,
+      moveTo: (camera, target, opts) => {
+        this.activeSceneId = null;
+        return this.engine.moveTo([{ camera, ...target }], opts);
+      },
+      cancelMove: (id) => this.engine.cancel({ cameraIds: [id], stop: true }),
+      world: this.tracking.world,
+      worldStart: () => this.tracking.worldStart,
+      logger,
+    });
+    this.afterBlack.on('change', () => this.markDirty());
+    this.afterBlack.on('finished', (n) => this.emit('notice', { level: n.result === 'framed' ? 'info' : 'warn', text: `${this.cameras.get(n.camera)?.config.name || n.camera} – After Black: ${n.text}` }));
   }
 
   get config() {
@@ -88,6 +109,7 @@ class Controller extends EventEmitter {
   async shutdown() {
     clearInterval(this.stateTimer);
     this.tracking.shutdown();
+    this.afterBlack.shutdown();
     this.engine.cancel({ stop: false });
     for (const cam of this.cameras.values()) cam.stop();
     this.cameras.clear();
@@ -112,6 +134,7 @@ class Controller extends EventEmitter {
       if (!next || JSON.stringify(next) !== JSON.stringify(cam.config)) {
         this.engine.cancel({ cameraIds: [id], stop: false });
         this.tracking.stop(id, 'camera settings changed');
+        this.afterBlack.cancel(id, 'camera settings changed');
         cam.stop();
         this.cameras.delete(id);
       }
@@ -163,7 +186,28 @@ class Controller extends EventEmitter {
 
   /** Any manual action on a camera ends person tracking on it (the operator takes over). */
   _manual(cameraIds, reason) {
-    for (const id of cameraIds) this.tracking.stop(id, reason);
+    for (const id of cameraIds) {
+      this.tracking.stop(id, reason);
+      this.afterBlack.cancel(id, reason);
+    }
+  }
+
+  /** Read one camera's live position, for "save this point" buttons. */
+  async _captureOne(cam) {
+    const { positions } = await this._capture([cam.id]);
+    if (!positions[cam.id]) throw new ActionError(`${cam.config.name} did not report its position – is it online?`, 409);
+    return rounded(positions[cam.id]);
+  }
+
+  /** The checks a camera must pass before the person detector can work on its picture. */
+  _needsDetector(cam, what) {
+    if (!cam.config.enabled) throw new ActionError(`${cam.config.name} is disabled`);
+    if (!cam.online && !cam.config.simulate) throw new ActionError(`${cam.config.name} is not answering – check the connection first`, 409);
+    if (cam.config.simulate) return;
+    const setup = this.hooks.trackingSetup?.();
+    if (!setup?.enabled) throw new ActionError(`${what} needs the person detector, which is switched off in the settings (tracking.enabled)`, 409);
+    if (!setup.ready) throw new ActionError(`the person detector is not installed – Settings → Tracking → Download (${(setup.downloadBytes / 1e6).toFixed(0)} MB)`, 409);
+    if (!cam.config.videoUrl) throw new ActionError(`${cam.config.name} has no video address (Settings → Cameras → Video): ${what} needs its picture`, 409);
   }
 
   _timing(params, scene) {
@@ -236,11 +280,19 @@ class Controller extends EventEmitter {
       configWarnings: this.store.warnings,
       simulateAll: this.simulateAll,
       testMode: { on: this.simulateAll, lockedByLaunchFlag: this.forceSimulate },
-      cameras: [...this.cameras.values()].map((c) => ({ ...c.snapshot(), moving: this.engine.isMoving(c.id), target: this.engine.targetOf(c.id), tracking: this.tracking.status(c.id) })),
+      cameras: [...this.cameras.values()].map((c) => ({
+        ...c.snapshot(),
+        moving: this.engine.isMoving(c.id),
+        target: this.engine.targetOf(c.id),
+        tracking: this.tracking.status(c.id),
+        pathEnd: this.config.smoothPaths[c.id] || null,
+        afterBlack: { ...this.afterBlack.status(c.id), full: this.config.afterBlack.positions[c.id] || null },
+      })),
+      ipad: { pathDurationMs: this.config.ipad.pathDurationMs, pathEasing: this.config.ipad.pathEasing },
       trackingSetup: this.hooks.trackingSetup?.() || { enabled: false, ready: false, missing: ['runtime'], detector: { state: 'stopped' } },
       framings: Object.keys(FRAMING),
       // the simulated studio: people's motion is a function of time, so the UI computes positions itself
-      simWorld: [...this.cameras.values()].some((c) => c.config.simulate) ? { tSec: (performance.now() - this.tracking.worldStart) / 1000, people: this.tracking.world.people } : null,
+      simWorld: [...this.cameras.values()].some((c) => c.config.simulate) ? { tSec: (performance.now() - this.tracking.worldStart) / 1000, people: this.tracking.world.people, lights: this.tracking.world.lights !== false } : null,
       scenes: this.config.scenes,
       activeSceneId: this.activeSceneId,
       motion,
@@ -254,6 +306,7 @@ class Controller extends EventEmitter {
         update: { ...this.config.update, token: this.config.update.token ? '••••••' : '' },
         smooth: this.config.smooth,
         tracking: this.config.tracking,
+        afterBlack: (({ positions, ...rest }) => rest)(this.config.afterBlack),
       },
       server: this.hooks.serverStatus?.() || null,
       update: this.hooks.updateStatus?.() || null,
@@ -388,14 +441,8 @@ const ACTIONS = {
     const cams = this.resolveCameras(p.camera ?? p.cameras);
     const started = [];
     for (const cam of cams) {
-      if (!cam.config.enabled) throw new ActionError(`${cam.config.name} is disabled`);
-      if (!cam.online && !cam.config.simulate) throw new ActionError(`${cam.config.name} is not answering – check the connection first`, 409);
-      if (!cam.config.simulate) {
-        const setup = this.hooks.trackingSetup?.();
-        if (!setup?.enabled) throw new ActionError('tracking is switched off in the settings (tracking.enabled)', 409);
-        if (!setup.ready) throw new ActionError(`the person detector is not installed – Settings → Tracking → Download (${(setup.downloadBytes / 1e6).toFixed(0)} MB)`, 409);
-        if (!cam.config.videoUrl) throw new ActionError(`${cam.config.name} has no video address (Settings → Cameras → Video): tracking needs its picture`, 409);
-      }
+      this._needsDetector(cam, 'tracking');
+      this.afterBlack.cancel(cam.id, 'tracking started');
       this.engine.cancel({ cameraIds: [cam.id], stop: true });
       this.tracking.start(cam.id, { framing: p.framing });
       started.push(cam.id);
@@ -431,6 +478,117 @@ const ACTIONS = {
     if (!(p.framing in FRAMING)) throw new ActionError(`framing must be one of: ${Object.keys(FRAMING).join(', ')}`);
     if (this.tracking.isTracking(cam.id)) this.tracking.setFraming(cam.id, p.framing);
     return { camera: cam.id, framing: p.framing };
+  },
+
+  // ----- iPad: smooth path (one button per camera) --------------------------------------------
+
+  /**
+   * The camera's smooth-path button. No end point yet: store where the camera is now as the END.
+   * End point stored: Smooth-to-Point from wherever the camera is now to that end.
+   * {camera, duration?|durationMs?, easing?, wait?}
+   */
+  async pathPress(p) {
+    const cam = this.resolveCamera(p.camera);
+    const end = this.config.smoothPaths[cam.id];
+    if (!end) return ACTIONS.pathSave.call(this, p);
+    const q = { ...p };
+    if (q.durationMs === undefined && q.duration === undefined) q.durationMs = this.config.ipad.pathDurationMs;
+    if (!q.easing) q.easing = this.config.ipad.pathEasing;
+    const timing = this._timing(q);
+    this._manual([cam.id], 'smooth path');
+    this.activeSceneId = null;
+    this.log.info(`${cam.config.name}: smooth path to its end point (${(timing.durationMs / 1000).toFixed(1)} s, ${timing.easing})`);
+    const result = await this._run(this.engine.moveTo([{ camera: cam.id, ...end }], { ...timing, label: `${cam.config.name} smooth path` }), p.wait);
+    return { camera: cam.id, stage: 'moving', end, ...result };
+  },
+
+  /** (Re)store the camera's current position as the end of its smooth path (long press on the iPad). */
+  async pathSave(p) {
+    const cam = this.resolveCamera(p.camera);
+    const end = await this._captureOne(cam);
+    this.store.update((raw) => {
+      raw.smoothPaths = isObj(raw.smoothPaths) ? { ...raw.smoothPaths } : {};
+      raw.smoothPaths[cam.id] = end;
+    });
+    this.log.info(`${cam.config.name}: smooth path end point saved (pan ${end.pan}, tilt ${end.tilt}, zoom ${end.zoom})`);
+    return { camera: cam.id, stage: 'saved', end };
+  },
+
+  pathClear(p) {
+    const cam = this.resolveCamera(p.camera);
+    this.store.update((raw) => {
+      if (isObj(raw.smoothPaths)) {
+        raw.smoothPaths = { ...raw.smoothPaths };
+        delete raw.smoothPaths[cam.id];
+      }
+    });
+    return { camera: cam.id, stage: 'cleared' };
+  },
+
+  /** Duration / curve of the smooth-path buttons (saved). {duration (s) | durationMs, easing} */
+  setPathTiming(p) {
+    let durationMs;
+    if (isNum(p.durationMs)) durationMs = Number(p.durationMs);
+    else if (isNum(p.duration)) durationMs = Number(p.duration) * 1000;
+    if (durationMs !== undefined && (durationMs < 0 || durationMs > 120000)) throw new ActionError('duration must be 0..120 s');
+    if (p.easing !== undefined && !EASINGS[p.easing]) throw new ActionError(`unknown easing "${p.easing}"`);
+    this.store.update((raw) => {
+      raw.ipad = isObj(raw.ipad) ? { ...raw.ipad } : {};
+      if (durationMs !== undefined) raw.ipad.pathDurationMs = Math.round(durationMs);
+      if (p.easing !== undefined) raw.ipad.pathEasing = p.easing;
+    });
+    return { pathDurationMs: this.config.ipad.pathDurationMs, pathEasing: this.config.ipad.pathEasing };
+  },
+
+  // ----- After Black --------------------------------------------------------------------------
+
+  /** Store the camera's current position as its FULL shot (where it goes during the black). */
+  async afterBlackSaveFull(p) {
+    const cam = this.resolveCamera(p.camera);
+    const full = await this._captureOne(cam);
+    this.store.update((raw) => {
+      raw.afterBlack = isObj(raw.afterBlack) ? { ...raw.afterBlack } : {};
+      raw.afterBlack.positions = isObj(raw.afterBlack.positions) ? { ...raw.afterBlack.positions } : {};
+      raw.afterBlack.positions[cam.id] = full;
+    });
+    this.log.info(`${cam.config.name}: After Black full position saved (pan ${full.pan}, tilt ${full.tilt}, zoom ${full.zoom})`);
+    return { camera: cam.id, full };
+  },
+
+  /** Arm After Black on one camera: full shot now, frame everybody as soon as the light is back. */
+  afterBlackArm(p) {
+    const cam = this.resolveCamera(p.camera);
+    if (!this.config.afterBlack.positions[cam.id]) throw new ActionError(`${cam.config.name} has no FULL position yet – frame the full shot and press "Save full" first`, 409);
+    this._needsDetector(cam, 'After Black');
+    this.tracking.stop(cam.id, 'After Black');
+    this.engine.cancel({ cameraIds: [cam.id], stop: false });
+    this.activeSceneId = null;
+    try {
+      return { camera: cam.id, ...this.afterBlack.arm(cam.id) };
+    } catch (e) {
+      throw new ActionError(e.message, 409);
+    }
+  },
+
+  afterBlackCancel(p) {
+    const ids = p.camera === undefined || p.camera === 'all' ? [...this.cameras.keys()] : this.resolveCameras(p.camera).map((c) => c.id);
+    return { cancelled: ids.filter((id) => this.afterBlack.cancel(id, 'cancelled by the operator', { stopMove: true })) };
+  },
+
+  /** One button per camera: armed if off, off if armed. */
+  afterBlackToggle(p) {
+    const cam = this.resolveCamera(p.camera);
+    if (this.afterBlack.isActive(cam.id)) return { ...ACTIONS.afterBlackCancel.call(this, { camera: cam.id }), on: false };
+    return { ...ACTIONS.afterBlackArm.call(this, p), on: true };
+  },
+
+  /** Test mode only: switch the simulated studio lights off/on to rehearse After Black. */
+  simLights(p) {
+    if (!this.simulateAll) throw new ActionError('only in test mode (the studio lights are simulated there)', 409);
+    const on = p.on === undefined ? this.tracking.world.lights === false : yes(p.on);
+    this.tracking.world.lights = on;
+    this.log.info(`test mode: studio lights ${on ? 'ON' : 'OFF'}`);
+    return { lights: on };
   },
 
   /** Download the person detector files (for apps updated with the Update button or run from source). */
@@ -548,7 +706,7 @@ const ACTIONS = {
   updateSettings(p) {
     const keep = (v) => v === '••••••';
     this.store.update((raw) => {
-      for (const section of ['server', 'update', 'smooth', 'tracking']) {
+      for (const section of ['server', 'update', 'smooth', 'tracking', 'afterBlack', 'ipad']) {
         if (!p[section] || typeof p[section] !== 'object') continue;
         raw[section] = { ...(raw[section] || {}) };
         for (const [k, v] of Object.entries(p[section])) if (!(k === 'token' && keep(v))) raw[section][k] = v;
@@ -563,6 +721,8 @@ const ACTIONS = {
     const on = p.on === true || p.on === 'true' || p.on === '1';
     if (this.forceSimulate && !on) throw new ActionError('the app was started with --simulate; restart it normally to leave test mode', 409);
     this.tracking.stopAll('test mode changed');
+    this.afterBlack.cancelAll('test mode changed');
+    this.tracking.world.lights = true;
     this.engine.cancel({ stop: true });
     this.store.update((raw) => {
       if (on) raw.testMode = true;

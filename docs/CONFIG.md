@@ -88,6 +88,18 @@ Only write the keys you want to change; everything else uses the defaults below.
 ## `tracking`
 Person-following settings (`enabled`, `detectFps`, `minScore`, `videoLatencyMs`, `responseSeconds`, `leadSeconds`, `deadbandPct`, `maxPanDegPerSec`, `maxTiltDegPerSec`, `aimY`, `lostTimeoutMs`, `autoZoomOut`, `framing`). See [TRACKING.md](TRACKING.md).
 
+## `ipad`, `smoothPaths`, `afterBlack`
+
+iPad mode (see [IPAD.md](IPAD.md)). Saved by the app; you rarely edit them by hand.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `ipad.pathDurationMs` | 5000 | Duration of the smooth-path buttons |
+| `ipad.pathEasing` | easeInOutCubic | Their curve |
+| `smoothPaths` | `{}` | `{"cam1": {"pan":…, "tilt":…, "zoom":…}}`: end point of each camera's smooth path |
+| `afterBlack.positions` | `{}` | Same shape: each camera's full shot for After Black |
+| `afterBlack.*` | | Light detection and framing settings – table in [IPAD.md](IPAD.md#tuning-afterblack-in-configjson) |
+
 ## `testMode`
 
 `true` replaces every camera by a simulator (the **🧪 Test mode** button sets it). Nothing is sent to real cameras.

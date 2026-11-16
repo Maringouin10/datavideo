@@ -4,7 +4,7 @@ import { h, call, toast } from './lib/dom.js';
 import { createScenes } from './views/scenes.js';
 import { createCameras } from './views/cameras.js';
 import { createBottom } from './views/bottom.js';
-import { openSettings, openUpdate } from './views/dialogs.js';
+import { openSettings, openUpdate, openIpad } from './views/dialogs.js';
 
 const updateListeners = new Set();
 const stateListeners = new Set();
@@ -51,6 +51,7 @@ function renderChrome(state) {
     srv
       ? chip(srv.listening ? 'ok' : srv.enabled ? 'bad' : '', 'Stream Deck API', srv.listening ? `:${srv.port}${srv.lanAccess ? ' (LAN)' : ''}` : srv.enabled ? 'error' : 'off', srv.error || srv.baseUrl || '')
       : null,
+    state.cameras.some((c) => c.afterBlack?.on) ? chip('sim', 'After Black', state.cameras.filter((c) => c.afterBlack?.on).map((c) => `${c.name}: ${c.afterBlack.label}`).join(' · '), 'Armed: frames everybody when the light comes back') : null,
     state.cameras.some((c) => c.tracking?.on) ? chip('ok', 'Tracking', String(state.cameras.filter((c) => c.tracking?.on).length), 'Cameras following a person') : null,
     state.motion.running ? chip('sim', 'Moving', `${Math.round(state.motion.progress * 100)}%`, state.motion.label) : null,
   ].filter(Boolean)); // replaceChildren(null) would print the text "null"
@@ -66,6 +67,12 @@ function renderChrome(state) {
     testBanner.replaceChildren(
       h('span', { text: '🧪' }),
       h('span', { class: 'grow' }, h('b', { text: 'TEST MODE' }), ' – every camera is simulated. Nothing is sent to the real cameras. Scenes, Smooth-to-Point, joystick and the Stream Deck API all work as usual.'),
+      h('button', {
+        class: 'btn small',
+        text: state.simWorld?.lights === false ? '💡 Lights on' : '💡 Lights off',
+        title: 'Simulate a blackout in the studio (to rehearse After Black)',
+        on: { click: () => call('simLights', {}) },
+      }),
       test.lockedByLaunchFlag
         ? h('span', { class: 'note', text: 'started with --simulate' })
         : h('button', { class: 'btn small', text: 'Back to real cameras', on: { click: () => setTestMode(false) } }),
@@ -109,6 +116,7 @@ async function setTestMode(on) {
 }
 document.getElementById('btn-test').addEventListener('click', () => app.state && setTestMode(!app.state.testMode.on));
 document.getElementById('btn-settings').addEventListener('click', () => app.state && openSettings(app));
+document.getElementById('btn-ipad').addEventListener('click', () => app.state && openIpad(app));
 document.getElementById('btn-update').addEventListener('click', () => app.state && openUpdate(app));
 
 // Keyboard: 1-9 recall scenes, Esc stops everything (unless typing or a dialog is open).

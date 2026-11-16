@@ -14,6 +14,9 @@ const REMOTE_ACTIONS = new Set([
   'getState', 'recallScene', 'smoothTo', 'stop', 'home', 'jog', 'recallPreset', 'storePreset',
   'setTransition', 'saveScene', 'createScene', 'getLog',
   'startTracking', 'stopTracking', 'toggleTracking', 'lockTarget', 'setTrackingFraming',
+  // iPad page (and Stream Deck): smooth-path buttons, After Black, test-mode studio lights
+  'pathPress', 'pathSave', 'pathClear', 'setPathTiming',
+  'afterBlackSaveFull', 'afterBlackArm', 'afterBlackCancel', 'afterBlackToggle', 'simLights',
 ]);
 
 /** Query/body aliases -> controller parameter names. */
@@ -52,6 +55,16 @@ const ROUTES = [
   { path: '/api/camera/:cam/track/off', action: 'stopTracking', params: (m) => ({ camera: m.cam }) },
   { path: '/api/camera/:cam/track/framing/:framing', action: 'setTrackingFraming', params: (m) => ({ camera: m.cam, framing: m.framing }) },
   { path: '/api/camera/:cam/track/lock/:id', action: 'lockTarget', params: (m) => ({ camera: m.cam, id: m.id }) },
+  { path: '/api/camera/:cam/path', action: 'pathPress', params: (m, q) => ({ camera: m.cam, ...commonParams(q) }) },
+  { path: '/api/camera/:cam/path/save', action: 'pathSave', params: (m) => ({ camera: m.cam }) },
+  { path: '/api/camera/:cam/path/clear', action: 'pathClear', params: (m) => ({ camera: m.cam }) },
+  { path: '/api/path/timing', action: 'setPathTiming', params: (m, q) => ({ duration: q.duration, durationMs: q.durationMs, easing: q.easing }) },
+  { path: '/api/camera/:cam/afterblack', action: 'afterBlackToggle', params: (m) => ({ camera: m.cam }) },
+  { path: '/api/camera/:cam/afterblack/on', action: 'afterBlackArm', params: (m) => ({ camera: m.cam }) },
+  { path: '/api/camera/:cam/afterblack/off', action: 'afterBlackCancel', params: (m) => ({ camera: m.cam }) },
+  { path: '/api/camera/:cam/afterblack/full/save', action: 'afterBlackSaveFull', params: (m) => ({ camera: m.cam }) },
+  { path: '/api/afterblack/off', action: 'afterBlackCancel', params: () => ({ camera: 'all' }) },
+  { path: '/api/sim/lights/:state', action: 'simLights', params: (m) => ({ on: m.state === 'on' ? true : m.state === 'off' ? false : undefined }) },
   { path: '/api/track/off', action: 'stopTracking', params: () => ({ camera: 'all' }) },
   { path: '/api/camera/:cam/stop', action: 'stop', params: (m) => ({ camera: m.cam }) },
   { path: '/api/camera/:cam/home', action: 'home', params: (m) => ({ camera: m.cam }) },
@@ -127,6 +140,10 @@ function endpointCatalog(state, base, token = '') {
       : [],
   });
   groups.push({
+    title: 'iPad control page',
+    items: [{ label: 'Open in Safari on the iPad (same network; Settings → API server → Whole network)', method: 'GET', url: t(`${base}/ipad`) }],
+  });
+  groups.push({
     title: 'Safety',
     items: [{ label: 'STOP all cameras', method: 'GET', url: t(`${base}/api/stop`) }, { label: 'Home all cameras', method: 'GET', url: t(`${base}/api/home`) }, { label: 'All person tracking off', method: 'GET', url: t(`${base}/api/track/off`) }],
   });
@@ -142,6 +159,10 @@ function endpointCatalog(state, base, token = '') {
         { label: 'Person tracking on/off (toggle)', method: 'GET', url: t(`${base}/api/camera/${c.id}/track`) },
         { label: 'Person tracking on, medium shot', method: 'GET', url: t(`${base}/api/camera/${c.id}/track/on?framing=medium`) },
         { label: 'Person tracking off', method: 'GET', url: t(`${base}/api/camera/${c.id}/track/off`) },
+        { label: 'Smooth path (1st press: save the end · then: travel there)', method: 'GET', url: t(`${base}/api/camera/${c.id}/path`) },
+        { label: 'Smooth path: save the end again', method: 'GET', url: t(`${base}/api/camera/${c.id}/path/save`) },
+        { label: 'After Black on/off', method: 'GET', url: t(`${base}/api/camera/${c.id}/afterblack`) },
+        { label: 'After Black: save the full position', method: 'GET', url: t(`${base}/api/camera/${c.id}/afterblack/full/save`) },
       ],
     });
   }

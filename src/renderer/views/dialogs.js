@@ -489,3 +489,51 @@ export function openUpdate(app) {
     if (r && !r.available) toast(`Up to date (${r.current})`, 'ok');
   });
 }
+
+// ------------------------------------------------------------------------------------------
+// iPad mode
+// ------------------------------------------------------------------------------------------
+
+export async function openIpad(app) {
+  const links = await call('getIpadLinks', {});
+  if (!links) return;
+  const body = h('div', { class: 'ipad-dialog' });
+  const row = (url) => h('div', { class: 'endpoint' },
+    h('code', { class: 'grow', text: url }),
+    h('button', { class: 'btn small', text: 'Copy', on: { click: () => call('copyText', { text: url }).then((r) => r && toast('Copied', 'ok', 1200)) } }));
+  body.append(h('p', { text: 'The iPad mode is a web page served by this app: the scenes, one smooth-path button per camera, and After Black. Open it in Safari on the iPad (then Share → Add to Home Screen), or on this computer.' }));
+  if (!links.listening) {
+    body.append(h('p', { class: 'note warn', text: 'The API server is not running – switch it on in Settings → API server.' }));
+  } else if (!links.lanAccess) {
+    body.append(
+      h('p', { class: 'note warn', text: 'The server only accepts this computer (127.0.0.1): the iPad cannot reach it yet.' }),
+      h('button', {
+        class: 'btn primary',
+        text: 'Allow the iPad (listen on the whole network)',
+        on: {
+          click: async () => {
+            const r = await call('updateSettings', { server: { host: '0.0.0.0' } });
+            if (r) {
+              toast('The server now accepts the local network', 'ok');
+              setTimeout(() => openIpad(app), 600); // the server restarts: show the new addresses
+              document.querySelector('.modal-backdrop')?.remove();
+            }
+          },
+        },
+      }),
+    );
+  } else {
+    body.append(h('h4', { text: 'On the iPad (same Wi-Fi / network), open:' }), ...links.urls.map(row));
+    if (!links.tokenRequired) body.append(h('p', { class: 'note', text: 'Tip: on a shared network, set an access token in Settings → API server; these links then include it.' }));
+  }
+  modal({
+    title: '📱 iPad mode',
+    body,
+    wide: true,
+    actions: [
+      { label: 'Open on this computer', kind: 'primary', disabled: !links.listening, onClick: () => call('openIpadWindow', {}) },
+      { spacer: true },
+      { label: 'Close' },
+    ],
+  });
+}

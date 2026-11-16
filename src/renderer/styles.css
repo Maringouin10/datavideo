@@ -320,3 +320,8 @@ label.inline { display: inline-flex; align-items: center; gap: 7px; color: var(-
 .track-status.tracking { color: #86efac; }
 .track-status.searching { color: #fcd34d; }
 .track-status.lost { color: #fca5a5; }
+.ipad-dialog p { margin: 0 0 12px; }
+.ipad-dialog h4 { margin: 14px 0 8px; font-size: 13px; color: #a5b4fc; }
+.ipad-dialog .endpoint { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(148,163,184,0.15); }
+.ipad-dialog .endpoint code { color: #7dd3fc; word-break: break-all; font-size: 15px; }
+.ipad-dialog .grow { flex: 1; }

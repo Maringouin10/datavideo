@@ -132,6 +132,7 @@ function start(ctx) {
     getConfig: () => store.config,
     video,
     manager: controller.tracking,
+    afterBlack: controller.afterBlack,
     resourcesPath: process.resourcesPath,
     roots: [...new Set([ctx.appRoot, ctx.bundledRoot])],
     userDataDir: ctx.userDataDir,
@@ -176,6 +177,11 @@ function start(ctx) {
         const st = api.status();
         return { ok: true, result: { baseUrl: st.baseUrl, groups: st.baseUrl ? endpointCatalog(controller.getState(), st.baseUrl, store.config.server.token) : [] } };
       }
+      if (action === 'getIpadLinks') return { ok: true, result: api.ipadLinks() };
+      if (action === 'openIpadWindow') {
+        openIpadWindow();
+        return { ok: true, result: true };
+      }
       if (action === 'copyText') {
         clipboard.writeText(String(params?.text ?? ''));
         return { ok: true, result: true };
@@ -191,6 +197,30 @@ function start(ctx) {
       return { ok: false, error: e.message, status: e.status };
     }
   });
+
+  // The iPad page, opened on this computer (same page, same buttons, e.g. on a second screen or a touch screen)
+  let ipadWin = null;
+  const openIpadWindow = () => {
+    const links = api.ipadLinks();
+    if (!links.local) throw new Error('the API server is not running (Settings → API server)');
+    if (ipadWin && !ipadWin.isDestroyed()) {
+      ipadWin.focus();
+      return;
+    }
+    ipadWin = new BrowserWindow({
+      width: 1180,
+      height: 820,
+      title: `${appInfo.name} – iPad mode`,
+      backgroundColor: '#0a0f1c',
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
+    });
+    ipadWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    ipadWin.webContents.on('will-navigate', (e) => e.preventDefault());
+    ipadWin.on('closed', () => {
+      ipadWin = null;
+    });
+    ipadWin.loadURL(links.local);
+  };
 
   const createWindow = () => {
     win = new BrowserWindow({
@@ -218,6 +248,7 @@ function start(ctx) {
     });
     win.on('closed', () => {
       win = null;
+      if (ipadWin && !ipadWin.isDestroyed()) ipadWin.close(); // the main window closing quits the app
     });
     win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   };

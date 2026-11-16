@@ -28,3 +28,8 @@ test('every renderer module parses as an ES module', () => {
     );
   }
 });
+
+test('the iPad page script parses (classic script served to Safari)', () => {
+  const f = path.join(__dirname, '..', 'src', 'web', 'ipad.js');
+  assert.doesNotThrow(() => execFileSync(process.execPath, ['--check', f], { stdio: 'pipe' }), 'syntax error in src/web/ipad.js');
+});

@@ -12,19 +12,23 @@
 const { EventEmitter } = require('node:events');
 const { findAssets, downloadAssets } = require('./assets');
 const { Detector } = require('./detector');
+const { frameBrightness } = require('../afterblack/afterblack');
 
 class DetectionService extends EventEmitter {
   /**
-   * @param {{logger:object, getConfig:()=>object, video:object, manager:object, resourcesPath?:string,
-   *          roots:string[], userDataDir:string, fetchImpl?:Function, workerFile?:string}} deps
+   * @param {{logger:object, getConfig:()=>object, video:object, manager:object, afterBlack?:object,
+   *          resourcesPath?:string, roots:string[], userDataDir:string, fetchImpl?:Function, workerFile?:string}} deps
+   *   afterBlack: also wants pictures (their brightness, and the people in them) while it is armed
    */
-  constructor({ logger, getConfig, video, manager, resourcesPath, roots, userDataDir, fetchImpl, workerFile }) {
+  constructor({ logger, getConfig, video, manager, afterBlack = null, resourcesPath, roots, userDataDir, fetchImpl, workerFile }) {
     super();
     this.logger = logger;
     this.log = logger.scope('detect');
     this.getConfig = getConfig;
     this.video = video;
     this.manager = manager;
+    this.afterBlack = afterBlack;
+    this.users = new Map(); // cameraId -> Set of 'track' / 'afterblack': who needs its detection pictures
     this.paths = { resourcesPath, roots, userDataDir };
     this.fetchImpl = fetchImpl;
     this.workerFile = workerFile;
@@ -34,11 +38,28 @@ class DetectionService extends EventEmitter {
     this.signature = '';
 
     // pictures from ffmpeg -> detector; results -> tracker
-    video.on('detectionFrame', (id, frame, t) => this.detector?.submit(id, frame, t));
-    manager.on('wanted', (id, on) => {
-      video.setDetectionWanted(id, on && !this._isSim(id));
-      if (!on) this.detector?.drop(id);
+    video.on('detectionFrame', (id, frame, t) => {
+      if (afterBlack?.isActive(id)) afterBlack.ingestBrightness(id, frameBrightness(frame, 416, video.options.aspect || 16 / 9), t - this._latency(id));
+      this.detector?.submit(id, frame, t);
     });
+    manager.on('wanted', (id, on) => this._want(id, 'track', on));
+    afterBlack?.on('wanted', (id, on) => this._want(id, 'afterblack', on));
+  }
+
+  _latency(id) {
+    return this.manager.getCamera(id)?.config.tracking.videoLatencyMs ?? 300;
+  }
+
+  /** Detection pictures are produced while tracking OR After Black needs them. */
+  _want(id, user, on) {
+    const set = this.users.get(id) || new Set();
+    if (on) set.add(user);
+    else set.delete(user);
+    if (set.size) this.users.set(id, set);
+    else this.users.delete(id);
+    const wanted = set.size > 0;
+    this.video.setDetectionWanted(id, wanted && !this._isSim(id));
+    if (!wanted) this.detector?.drop(id);
   }
 
   _isSim(id) {
@@ -63,7 +84,10 @@ class DetectionService extends EventEmitter {
           minScore: tk.minScore,
           workerFile: this.workerFile,
         });
-        this.detector.on('people', (id, people, t) => this.manager.ingestDetected(id, people, t));
+        this.detector.on('people', (id, people, t) => {
+          this.manager.ingestDetected(id, people, t);
+          this.afterBlack?.ingestDetected(id, people, t);
+        });
         this.detector.on('status', () => this.emit('status'));
         this.detector.start();
       }

@@ -59,6 +59,9 @@ Easing names: `linear`, `easeInOutSine`, `easeInOutQuad`, `easeInOutCubic`, `eas
 ## Tracking endpoints
 `/api/camera/:cam/track`, `/track/on`, `/track/off`, `/track/framing/:framing`, `/track/lock/:id`, and `/api/track/off` (all cameras). See [TRACKING.md](TRACKING.md).
 
+## iPad mode endpoints
+`/api/camera/:cam/path`, `/path/save`, `/path/clear`, `/api/path/timing`, `/api/camera/:cam/afterblack` (`/on`, `/off`, `/full/save`), `/api/afterblack/off`, `/api/sim/lights/:on|off`. See [IPAD.md](IPAD.md). The iPad page itself is at `/ipad`.
+
 ## WebSocket
 
 ```json
@@ -67,7 +70,7 @@ Easing names: `linear`, `easeInOutSine`, `easeInOutQuad`, `easeInOutCubic`, `eas
 ← {"event": "state", "data": { ... }}
 ```
 
-Remote actions: `getState`, `recallScene`, `smoothTo`, `stop`, `home`, `jog`, `recallPreset`, `storePreset`, `setTransition`, `saveScene`, `createScene`, `getLog`. Settings and updates can only be changed in the app itself.
+Remote actions: `getState`, `recallScene`, `smoothTo`, `stop`, `home`, `jog`, `recallPreset`, `storePreset`, `setTransition`, `saveScene`, `createScene`, `getLog`, the tracking actions, and the iPad-mode actions `pathPress`, `pathSave`, `pathClear`, `setPathTiming`, `afterBlackSaveFull`, `afterBlackArm`, `afterBlackCancel`, `afterBlackToggle`, `simLights`. Settings and updates can only be changed in the app itself.
 
 ## Security
 

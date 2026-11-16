@@ -22,6 +22,7 @@ class SimWorld {
   /** @param {Array} [people] */
   constructor(people = DEFAULT_PEOPLE) {
     this.people = people.map((p) => ({ ...p }));
+    this.lights = true; // test mode: "lights off" simulates a blackout (nobody can be seen)
   }
 
   /** Where a person is at time t (seconds). */

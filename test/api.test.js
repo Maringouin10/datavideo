@@ -285,3 +285,54 @@ test('Stream Deck: person tracking on / off / toggle / framing / lock via URLs',
     await s.close();
   }
 });
+
+test('iPad page: served without the token (no data in it), every action still needs the token', async () => {
+  const s = await makeServer({ token: 'sekret' });
+  try {
+    for (const p of ['/ipad', '/ipad.js', '/ipad.css', '/ipad-icon.svg']) {
+      const res = await fetch(`${s.base}${p}`);
+      assert.equal(res.status, 200, p);
+      assert.match(res.headers.get('content-security-policy'), /script-src 'self'/);
+      await res.arrayBuffer();
+    }
+    const html = await (await fetch(`${s.base}/ipad`)).text();
+    assert.match(html, /After Black/);
+    assert.ok(!html.includes('sekret'));
+    assert.equal((await getJson(`${s.base}/api/camera/cam1/path`)).status, 401);
+    assert.equal((await getJson(`${s.base}/api/camera/cam1/afterblack`)).status, 401);
+    assert.equal(await rawGet(s.port, '/ipad', 'evil.example.com'), 403, 'the Host check still applies');
+    const links = s.api.ipadLinks();
+    assert.ok(links.local.endsWith('/ipad?token=sekret'));
+    assert.ok(!JSON.stringify(s.ctl.getState()).includes('sekret'), 'the token is never in the broadcast state');
+  } finally {
+    await s.close();
+  }
+});
+
+test('Stream Deck / iPad URLs: smooth path and After Black', async () => {
+  const s = await makeServer();
+  try {
+    let r = await getJson(`${s.base}/api/camera/cam1/path`);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.result.stage, 'saved');
+    r = await getJson(`${s.base}/api/path/timing?duration=3&easing=linear`);
+    assert.deepEqual(r.body.result, { pathDurationMs: 3000, pathEasing: 'linear' });
+    r = await getJson(`${s.base}/api/camera/cam1/path`);
+    assert.equal(r.body.result.stage, 'moving');
+    r = await getJson(`${s.base}/api/camera/cam1/afterblack`);
+    assert.equal(r.status, 409, 'no full position yet');
+    assert.match(r.body.error, /full/i);
+    assert.equal((await getJson(`${s.base}/api/camera/cam1/afterblack/full/save`)).status, 200);
+    r = await getJson(`${s.base}/api/camera/cam1/afterblack`);
+    assert.equal(r.body.result.on, true);
+    r = await getJson(`${s.base}/api/afterblack/off`);
+    assert.deepEqual(r.body.result.cancelled, ['cam1']);
+    r = await getJson(`${s.base}/api/sim/lights/off`);
+    assert.equal(r.body.result.lights, false);
+    const groups = (await getJson(`${s.base}/api/endpoints`)).body.groups;
+    assert.ok(groups.some((g) => g.items.some((i) => i.url.endsWith('/ipad'))));
+    assert.ok(groups.some((g) => g.items.some((i) => i.url.includes('/afterblack'))));
+  } finally {
+    await s.close();
+  }
+});

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="PTZ Director" />
+    <meta name="theme-color" content="#0a0f1c" />
+    <link rel="icon" href="/ipad-icon.svg" />
+    <link rel="apple-touch-icon" href="/ipad-icon.svg" />
+    <title>PTZ Director – iPad</title>
+    <link rel="stylesheet" href="/ipad.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand"><span class="logo"></span><span>PTZ Director</span><span id="conn" class="conn" title="Connection to the app">connecting…</span></div>
+      <nav class="tabs" role="tablist">
+        <button class="tab" data-page="scenes" role="tab">Scenes</button>
+        <button class="tab" data-page="path" role="tab">Smooth path</button>
+        <button class="tab" data-page="afterblack" role="tab">After Black</button>
+      </nav>
+      <button id="stop" class="stop" title="Stop every camera">STOP</button>
+    </header>
+
+    <div id="test" class="testbar" hidden>
+      <span>🧪 <b>TEST MODE</b> – simulated cameras</span>
+      <button id="lights" class="btn">Lights off</button>
+    </div>
+
+    <main>
+      <section class="page" id="page-scenes">
+        <div class="grid scenes" id="scenes"></div>
+        <p class="empty" id="scenes-empty" hidden>No scenes yet – create them in the app.</p>
+      </section>
+
+      <section class="page" id="page-path">
+        <div class="bar">
+          <span class="label">Duration</span>
+          <div class="chips" id="path-durations"></div>
+          <span class="label">Curve</span>
+          <select id="path-easing" class="select"></select>
+        </div>
+        <p class="help">Frame the <b>end</b> of the move and press the camera's button: the end is saved. Then move the camera to the <b>start</b>: each press travels smoothly to the end. <b>Hold</b> the button to save a new end.</p>
+        <div class="grid cams" id="paths"></div>
+      </section>
+
+      <section class="page" id="page-afterblack">
+        <p class="help">Frame each camera's <b>full shot</b> once and <b>Save full</b>. During a black, press <b>After Black</b>: the camera goes full, and as soon as the light is back it frames everybody on stage, then switches itself off.</p>
+        <div class="grid cams" id="afterblack"></div>
+      </section>
+    </main>
+
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <script src="/ipad.js"></script>
+  </body>
+</html>

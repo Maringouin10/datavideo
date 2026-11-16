@@ -20,11 +20,38 @@
 
 const http = require('node:http');
 const net = require('node:net');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
 const crypto = require('node:crypto');
 const { WsServer } = require('./ws');
 const { matchRoute, endpointCatalog, REMOTE_ACTIONS } = require('./routes');
 
 const MAX_BODY = 64 * 1024;
+
+/**
+ * The iPad control page (src/web). These files hold no data and no secret, so they are served
+ * without the token (the page reads the token from its own URL and needs it for the WebSocket,
+ * which is where every action and every bit of state goes through). The Host check still applies.
+ */
+const WEB_DIR = path.join(__dirname, '..', '..', 'web');
+const WEB_FILES = {
+  '/ipad': { file: 'ipad.html', type: 'text/html; charset=utf-8' },
+  '/ipad/': { file: 'ipad.html', type: 'text/html; charset=utf-8' },
+  '/ipad.js': { file: 'ipad.js', type: 'text/javascript; charset=utf-8' },
+  '/ipad.css': { file: 'ipad.css', type: 'text/css; charset=utf-8' },
+  '/ipad-icon.svg': { file: 'ipad-icon.svg', type: 'image/svg+xml' },
+};
+const WEB_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/** This computer's IPv4 addresses on the local network (what to type on the iPad). */
+function lanAddresses() {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list || []) if ((a.family === 'IPv4' || a.family === 4) && !a.internal) out.push(a.address);
+  }
+  return out;
+}
 
 function tokenMatches(given, expected) {
   if (!expected) return true;
@@ -72,10 +99,27 @@ class ApiServer {
       port: this.listening?.port || cfg.port,
       baseUrl: this.listening ? `http://${shownHost}:${this.listening.port}` : null,
       lanAccess: host === '0.0.0.0' || host === '::',
+      // the iPad page, with this computer's network address(es) when the server accepts the network
+      // (without the token: the app adds it locally, see ipadLinks())
+      ipadUrls: this.listening ? (host === '0.0.0.0' || host === '::' ? lanAddresses() : [shownHost]).map((ip) => `http://${ip}:${this.listening.port}/ipad`) : [],
       tokenRequired: !!cfg.token,
       clients: this.ws ? this.ws.clients.size : 0,
       requests: this.requests,
       error: this.error,
+    };
+  }
+
+  /** iPad page links WITH the access token (only for the app itself, never broadcast). */
+  ipadLinks() {
+    const st = this.status();
+    const token = this.getConfig().server.token;
+    const add = (u) => (token ? `${u}?token=${encodeURIComponent(token)}` : u);
+    return {
+      listening: st.listening,
+      lanAccess: st.lanAccess,
+      tokenRequired: st.tokenRequired,
+      urls: st.ipadUrls.map(add),
+      local: st.listening ? add(`http://127.0.0.1:${st.port}/ipad`) : null,
     };
   }
 
@@ -144,12 +188,22 @@ class ApiServer {
     res.end(text);
   }
 
+  _sendWebFile(res, { file, type }) {
+    fs.readFile(path.join(WEB_DIR, file), (err, data) => {
+      if (err) return this._send(res, 404, { ok: false, error: 'not found' });
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': WEB_CSP, 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
+      return res.end(data);
+    });
+  }
+
   async _handle(req, res) {
     this.requests++;
     const url = new URL(req.url, 'http://x');
     const denied = this._authorize(req, url);
-    if (denied) return this._send(res, denied.status, { ok: false, error: denied.text });
+    const web = req.method === 'GET' ? WEB_FILES[url.pathname] : null;
+    if (denied && !(web && denied.status === 401)) return this._send(res, denied.status, { ok: false, error: denied.text });
     if (req.method !== 'GET' && req.method !== 'POST') return this._send(res, 405, { ok: false, error: 'use GET or POST' });
+    if (web) return this._sendWebFile(res, web);
 
     if (url.pathname === '/' || url.pathname === '/index.html') return this._send(res, 200, this._indexPage(), 'text/html; charset=utf-8');
     if (url.pathname === '/api/endpoints') {
@@ -239,4 +293,4 @@ function readJson(req) {
   });
 }
 
-module.exports = { ApiServer, hostAllowed, tokenMatches };
+module.exports = { ApiServer, hostAllowed, tokenMatches, lanAddresses };

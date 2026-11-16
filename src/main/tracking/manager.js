@@ -293,7 +293,7 @@ class TrackingManager extends EventEmitter {
     const pose = s.camera.poses.at(tFrame);
     if (!pose) return;
     const tk = s.camera.config.tracking;
-    const people = this.world
+    const people = this.world.lights === false ? [] : this.world
       .detect(pose, (tFrame - this.worldStart) / 1000, { noise: 0.008, dropout: 0.03, wide: s.camera.config.motion.fovWideDeg, tele: s.camera.config.motion.fovTeleDeg })
       .filter((p) => p.score >= tk.minScore)
       .map(({ truthId, ...box }) => box);

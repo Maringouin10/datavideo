@@ -73,6 +73,26 @@ const DEFAULTS = Object.freeze({
   // Live preview: ffmpeg turns each camera's RTSP stream into images for the UI.
   video: { enabled: true, ffmpegPath: '', fps: 15, width: 960 },
   update: { repo: 'maringouin10/datavideo', channel: 'release', branch: 'main', fallbackToBranch: true, token: '', apiBase: 'https://api.github.com' },
+  // iPad page: the "smooth path" buttons (one per camera: 1st press stores the END, the next ones travel there)
+  ipad: { pathDurationMs: 5000, pathEasing: DEFAULT_EASING },
+  smoothPaths: {}, // cameraId -> {pan, tilt, zoom}: end point of the camera's smooth path
+  // After Black: when the lights come back, frame every person on stage (see src/main/afterblack)
+  afterBlack: {
+    positions: {}, // cameraId -> {pan, tilt, zoom}: the camera's own FULL shot, used during the black
+    darkLevel: 0.1,
+    lightRise: 0.08,
+    lightFrames: 3,
+    settleMs: 700,
+    detectTimeoutMs: 5000,
+    armTimeoutMs: 300000,
+    toFullMs: 1500,
+    frameDurationMs: 2500,
+    frameEasing: DEFAULT_EASING,
+    marginPct: 12,
+    headroomPct: 4,
+    maxZoomFrac: 0.8,
+    minPersonHeight: 0.04,
+  },
   cameras: [],
   scenes: [],
 });
@@ -275,6 +295,52 @@ function normalizeConfig(raw) {
     }
     cfg.scenes.push(scene);
   });
+
+  // ---- iPad smooth paths + After Black (positions per camera)
+  const positionsFor = (src, label) => {
+    const out = {};
+    for (const [camId, t] of Object.entries(isObj(src) ? src : {})) {
+      const cam = cfg.cameras.find((c) => c.id === camId);
+      if (!cam) {
+        warn(`${label}: unknown camera "${camId}", skipped`);
+        continue;
+      }
+      if (!isObj(t) || !['pan', 'tilt', 'zoom'].every((a) => Number.isFinite(Number(t[a])))) {
+        warn(`${label}.${camId}: needs pan, tilt and zoom numbers, skipped`);
+        continue;
+      }
+      out[camId] = {};
+      for (const axis of ['pan', 'tilt', 'zoom']) {
+        const [lo, hi] = cam.limits[axis];
+        out[camId][axis] = num(t[axis], 0, { min: lo, max: hi, int: true }, warn, `${label}.${camId}.${axis}`);
+      }
+    }
+    return out;
+  };
+  cfg.ipad.pathDurationMs = num(cfg.ipad.pathDurationMs, 5000, { min: 0, max: 120000 }, warn, 'ipad.pathDurationMs');
+  if (!EASINGS[cfg.ipad.pathEasing]) {
+    warn(`ipad.pathEasing: unknown easing "${cfg.ipad.pathEasing}", using ${DEFAULT_EASING}`);
+    cfg.ipad.pathEasing = DEFAULT_EASING;
+  }
+  cfg.smoothPaths = positionsFor(input.smoothPaths, 'smoothPaths');
+  const ab = cfg.afterBlack;
+  ab.positions = positionsFor(input.afterBlack?.positions, 'afterBlack.positions');
+  ab.darkLevel = num(ab.darkLevel, 0.1, { min: 0.01, max: 0.6 }, warn, 'afterBlack.darkLevel');
+  ab.lightRise = num(ab.lightRise, 0.08, { min: 0.01, max: 0.8 }, warn, 'afterBlack.lightRise');
+  ab.lightFrames = num(ab.lightFrames, 3, { min: 1, max: 30, int: true }, warn, 'afterBlack.lightFrames');
+  ab.settleMs = num(ab.settleMs, 700, { min: 0, max: 10000 }, warn, 'afterBlack.settleMs');
+  ab.detectTimeoutMs = num(ab.detectTimeoutMs, 5000, { min: 1000, max: 60000 }, warn, 'afterBlack.detectTimeoutMs');
+  ab.armTimeoutMs = num(ab.armTimeoutMs, 300000, { min: 10000, max: 3600000 }, warn, 'afterBlack.armTimeoutMs');
+  ab.toFullMs = num(ab.toFullMs, 1500, { min: 0, max: 30000 }, warn, 'afterBlack.toFullMs');
+  ab.frameDurationMs = num(ab.frameDurationMs, 2500, { min: 0, max: 60000 }, warn, 'afterBlack.frameDurationMs');
+  ab.marginPct = num(ab.marginPct, 12, { min: 0, max: 40 }, warn, 'afterBlack.marginPct');
+  ab.headroomPct = num(ab.headroomPct, 4, { min: -20, max: 20 }, warn, 'afterBlack.headroomPct');
+  ab.maxZoomFrac = num(ab.maxZoomFrac, 0.8, { min: 0, max: 1 }, warn, 'afterBlack.maxZoomFrac');
+  ab.minPersonHeight = num(ab.minPersonHeight, 0.04, { min: 0, max: 0.5 }, warn, 'afterBlack.minPersonHeight');
+  if (!EASINGS[ab.frameEasing]) {
+    warn(`afterBlack.frameEasing: unknown easing "${ab.frameEasing}", using ${DEFAULT_EASING}`);
+    ab.frameEasing = DEFAULT_EASING;
+  }
 
   if (!cfg.cameras.length) warn('No cameras configured – add some under "cameras" in config.json');
   return { config: cfg, warnings };
