@@ -94,15 +94,18 @@ function maskUrl(url) {
 }
 
 /**
- * Locate ffmpeg: explicit setting, then the copy bundled with the installer, then the usual
+ * Locate ffmpeg: explicit setting, then the copy bundled with the installer (or, from source,
+ * the one npm installed in node_modules/ffmpeg-static), then the usual
  * Homebrew / system locations, then PATH.
  */
-function findFfmpeg({ configured, resourcesPath, env = process.env, platform = process.platform } = {}) {
+function findFfmpeg({ configured, resourcesPath, sourceRoot, env = process.env, platform = process.platform } = {}) {
   const exe = platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
   const candidates = [
     configured,
     env.PTZ_FFMPEG,
     resourcesPath && path.join(resourcesPath, 'ffmpeg', exe),
+    // running from source: the copy "npm install" put in node_modules (ffmpeg-static)
+    sourceRoot && path.join(sourceRoot, 'node_modules', 'ffmpeg-static', exe),
     ...(platform === 'darwin' ? ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'] : []),
     ...(platform === 'linux' ? ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg'] : []),
     ...String(env.PATH || '').split(path.delimiter).filter(Boolean).map((d) => path.join(d, exe)),

@@ -84,7 +84,11 @@ function start(ctx) {
   let detection = null;
   const video = new VideoManager({
     logger,
-    ffmpeg: findFfmpeg({ configured: store.config.video.ffmpegPath, resourcesPath: process.resourcesPath }),
+    ffmpeg: findFfmpeg({
+      configured: store.config.video.ffmpegPath,
+      resourcesPath: process.resourcesPath,
+      sourceRoot: app.isPackaged ? null : ctx.bundledRoot,
+    }),
     options: { fps: store.config.video.fps, width: store.config.video.width },
   });
   if (!video.ffmpeg) logger.scope('video').warn('ffmpeg not found: live video is off (install it, or use the .dmg/installer which includes it)');

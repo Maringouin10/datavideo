@@ -1,6 +1,6 @@
 # PTZ Director
 
-Multi-camera control panel for **Datavideo PTC-145T** PTZ cameras (VISCA over IP), for macOS and Windows.
+Multi-camera control panel for **Datavideo PTC-145T** PTZ cameras (VISCA over IP), for macOS, Windows and Linux.
 
 - **Scenes** – one button moves *every* camera of a scene at once ("Full View", "Wide Shot", "Host Focus", …).
 - **Smooth-to-Point** – pan, tilt and zoom start together, follow one easing curve and arrive at the same instant, on every camera of the scene.
@@ -14,6 +14,26 @@ Multi-camera control panel for **Datavideo PTC-145T** PTZ cameras (VISCA over IP
 ![Scene recall in progress: all three cameras heading to their targets](docs/screenshot.png)
 
 ---
+
+## One-command install (Windows or Linux)
+
+No Git, no admin rights needed (Linux asks for `sudo` once, for system libraries). The script installs Node.js if needed, downloads the latest code from this repository, installs everything (Electron, ffmpeg for live video, the person detector), creates shortcuts and starts the app. Run it again at any time to update: your `config.json` (cameras, scenes) is kept.
+
+**Windows 10/11** – open *PowerShell* (Start menu → type `powershell`) and paste:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Maringouin10/datavideo/main/install/install-windows.ps1 | iex"
+```
+
+Installs into `%LOCALAPPDATA%\PTZ Director\app`. Shortcuts: Desktop and Start menu (*PTZ Director*, *PTZ Director (simulation)*, *Mettre à jour PTZ Director*). Accept the Windows Firewall prompt on first start (private network) so the cameras and the Stream Deck can reach the app.
+
+**Linux (Ubuntu 22.04 / 24.04, Debian, Mint…)** – open a terminal and paste (as your normal user, not root):
+
+```bash
+wget -qO- https://raw.githubusercontent.com/Maringouin10/datavideo/main/install/install-linux.sh | bash
+```
+
+Installs into `~/.local/share/ptz-director/app`. Starts from the application menu, the desktop icon or the `ptz-director` command (`ptz-director --simulate` for test mode); `ptz-director-update` re-runs the installer.
 
 ## Quick start (run from source)
 
