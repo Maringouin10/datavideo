@@ -26,7 +26,7 @@ export function createScenes(root, app) {
   sceneTiming.addEventListener('change', () => call('setTransition', { useSceneTiming: sceneTiming.checked }));
 
   const editBtn = h('button', {
-    class: 'btn small',
+    class: 'btn small local-only',
     text: '✎ Edit scenes',
     on: {
       click: () => {

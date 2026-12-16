@@ -8,7 +8,8 @@ Multi-camera control panel for **Datavideo PTC-145T** PTZ cameras (VISCA over IP
 - **Update button** – checks a GitHub repository (latest release or the `main` branch), downloads the new version, installs it and restarts.
 - **Live video** from each camera's RTSP stream, right in its card (ffmpeg is bundled with the installers).
 - **Analog on-screen joystick** and zoom rocker per camera: the further you push, the faster it moves.
-- **iPad mode**: a touch page served by the app (Safari on the iPad, or a window on this computer) with the scenes, a **smooth path** button per camera and **After Black**.
+- **iPad mode**: a touch page served by the app (Safari on the iPad, or a window on this computer) with the scenes, a **smooth path** button per camera and **After Black** – and **🎛 Control**, the app's own window on the iPad (live video, joystick, zoom, tracking).
+- **One camera = one screen**: with a single camera everything fits without scrolling (picture left, tools right). **📺 Video on/off** per camera and per screen.
 - **After Black**: armed during a blackout, the camera goes to its full shot and, as soon as the light is back, frames everybody on stage, then switches itself off.
 - **Test mode**: every camera is simulated, with a drawn studio view that moves like the real shot.
 - Dark UI, "save current positions into a scene", Stream Deck URL list, settings with camera auto-detect.
@@ -136,7 +137,7 @@ The app runs a local server (default `http://127.0.0.1:9000`). Every action is a
 The **Stream Deck / API** tab in the app lists the exact URL for every scene and camera with *Copy* and *Test* buttons. Step-by-step setup for Companion and the Elgato Stream Deck app: **[docs/STREAMDECK.md](docs/STREAMDECK.md)**.
 
 ## iPad mode, smooth path, After Black
-Click **📱 iPad** (top right) for the page's address (and to let the iPad reach this computer), then open it in Safari on the iPad.
+Click **📱 iPad** (top right) for the page's address (and to let the iPad reach this computer), then open it in Safari on the iPad. **🎛 Control** on that page opens the app's own window (video, joystick, zoom, tracking) on the iPad; the address is the same with `/app/` instead of `/ipad`.
 
 - **Smooth path**: point the camera at the end of the move and tap its button (the end is saved); move the camera to the start; each tap now travels smoothly to the end. Hold to save a new end.
 - **After Black**: save each camera's full shot once. During a black, tap **After Black**: full shot now, and when the light comes back the camera frames everybody with some room around them, then the mode switches off. In test mode, **💡 Lights off / on** rehearses it.
@@ -191,7 +192,7 @@ src/main/camera/          Camera (polling, jog with dead-man stop), protocol pro
 src/main/motion/          easing curves, trajectory maths, Smooth-to-Point engine
 src/main/api/             HTTP + WebSocket server for Stream Deck / Companion (and the iPad page)
 src/main/afterblack/      After Black: light detection and group framing
-src/web/                  the iPad page (served at /ipad)
+src/web/                  the iPad page (served at /ipad) and app-shim.js (the app's window in a browser, at /app/)
 src/main/updater/         GitHub check, download, safe tar.gz extraction
 src/main/controller.js    every user action, shared by the UI and the API
 src/main/sim/             virtual PTZ camera (simulation mode, tests, fake-camera)

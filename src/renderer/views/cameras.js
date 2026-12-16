@@ -7,6 +7,28 @@ import { drawSimView, fovFor, simPeopleAt } from '../lib/simview.js';
 
 const JOG_TTL_MS = 700; // dead-man: the camera stops if the UI stops refreshing for this long
 
+// Video on/off per camera, remembered on this device (the iPad and the computer each keep their own).
+// Off: this screen neither shows nor (in a browser) downloads the picture. The computer's ffmpeg keeps
+// running, because person tracking and After Black need the pictures.
+const VIDEO_OFF_KEY = 'ptz-video-off';
+const videoOff = new Set((() => {
+  try {
+    return JSON.parse(localStorage.getItem(VIDEO_OFF_KEY) || '[]');
+  } catch {
+    return [];
+  }
+})());
+function setVideoOn(id, on) {
+  if (on) videoOff.delete(id);
+  else videoOff.add(id);
+  try {
+    localStorage.setItem(VIDEO_OFF_KEY, JSON.stringify([...videoOff]));
+  } catch {
+    /* storage unavailable */
+  }
+  window.ptz.setVideoWanted?.(id, on); // browser version: open / close the network stream
+}
+
 const deg = (raw, perDeg) => raw / perDeg;
 const fmtDeg = (raw, perDeg) => (raw === undefined || raw === null ? '—' : `${deg(raw, perDeg).toFixed(1)}°`);
 
@@ -71,6 +93,7 @@ function createCard(cam, app) {
   let pending = null;
   let lastFrameAt = 0;
   const paint = async (bytes) => {
+    if (videoOff.has(cam.id)) return;
     if (decoding) {
       pending = bytes;
       return;
@@ -186,7 +209,7 @@ function createCard(cam, app) {
     h('option', { value: 'medium', text: 'Medium shot' }), h('option', { value: 'close', text: 'Close-up' }));
   const trackStatusEl = h('span', { class: 'track-status' });
   const unlock = h('button', { class: 'btn small ghost', text: 'Auto', title: 'Follow the most prominent person again', hidden: true, on: { click: () => call('lockTarget', { camera: cam.id, id: 'auto' }) } });
-  const needFiles = h('button', { class: 'btn small', text: '⬇ Detector needed', hidden: true, on: { click: () => app.openSettings('Tracking') } });
+  const needFiles = h('button', { class: 'btn small local-only', text: '⬇ Detector needed', hidden: true, on: { click: () => app.openSettings('Tracking') } });
   let trackingOn = false;
   trackBtn.addEventListener('click', async () => {
     const r = trackingOn ? await call('stopTracking', { camera: cam.id }) : await call('startTracking', { camera: cam.id, framing: framing.value });
@@ -194,6 +217,18 @@ function createCard(cam, app) {
   });
   framing.addEventListener('change', () => call('setTrackingFraming', { camera: cam.id, framing: framing.value }));
   const trackBar = h('div', { class: 'track-bar' }, trackBtn, framing, trackStatusEl, unlock, needFiles);
+
+  let lastState = null;
+  let lastCam = cam;
+  const videoBtn = h('button', {
+    class: 'btn small video-toggle',
+    on: {
+      click: () => {
+        setVideoOn(cam.id, videoOff.has(cam.id));
+        if (lastState) update(lastCam, lastState);
+      },
+    },
+  });
 
   const name = h('div', { class: 'cam-name' });
   const addr = h('div', { class: 'cam-addr' });
@@ -203,22 +238,35 @@ function createCard(cam, app) {
 
   const el = h('section', { class: 'panel cam' },
     h('div', { class: 'cam-head' }, dot, h('div', { class: 'cam-title' }, name, addr), badges,
+      videoBtn,
       h('button', { class: 'btn icon-only ghost', text: '⌂', title: 'Home', 'aria-label': 'Home', on: { click: () => call('home', { camera: cam.id }) } }),
       h('button', { class: 'btn icon-only danger', text: '■', title: 'Stop this camera', 'aria-label': 'Stop', on: { click: stop } })),
-    viewport,
-    trackBar,
-    error,
-    h('div', { class: 'cam-controls' },
-      stick,
-      rocker,
-      h('div', { class: 'cam-side' },
-        h('div', { class: 'map-row' }, map, zoombar),
-        h('label', { class: 'field' }, h('span', { text: 'Joystick max speed' }), speed),
-        h('button', { class: 'btn small', text: '→ Smooth-to-Point…', on: { click: () => app.focusSmooth(cam.id) } }))),
-    h('div', { class: 'cam-foot' }, sceneSelect, saveBtn));
+    // picture on one side, every tool on the other (side by side when it is the only camera)
+    h('div', { class: 'cam-body' },
+      h('div', { class: 'cam-main' }, viewport),
+      h('div', { class: 'cam-tools' },
+        trackBar,
+        error,
+        h('div', { class: 'cam-controls' },
+          stick,
+          rocker,
+          h('div', { class: 'cam-side' },
+            h('div', { class: 'map-row' }, map, zoombar),
+            h('label', { class: 'field' }, h('span', { text: 'Joystick max speed' }), speed),
+            h('button', { class: 'btn small', text: '→ Smooth-to-Point…', on: { click: () => app.focusSmooth(cam.id) } }))),
+        h('div', { class: 'cam-foot' }, sceneSelect, saveBtn))));
 
   let sceneKey = '';
   function update(c, state) {
+    lastState = state;
+    lastCam = c;
+    const showVideo = !videoOff.has(c.id);
+    videoBtn.classList.toggle('off', !showVideo);
+    videoBtn.textContent = showVideo ? '📺 Video on' : '📺 Video off';
+    videoBtn.setAttribute('aria-pressed', String(showVideo));
+    videoBtn.title = showVideo ? 'Video on – click to turn the picture off on this screen' : 'Video off – click to show the picture again';
+    videoBtn.setAttribute('aria-label', videoBtn.title);
+    el.classList.toggle('video-off', !showVideo);
     name.textContent = c.name;
     addr.textContent = c.simulate ? 'simulated camera' : `${c.ip || 'no IP'} · ${c.protocol}:${c.port}`;
     dot.className = `dot ${!c.enabled ? '' : c.online ? (c.simulate ? 'sim' : 'ok') : 'bad'}`;
@@ -260,7 +308,16 @@ function createCard(cam, app) {
 
     // ---- video source ----
     const v = state.video?.streams?.[c.id];
-    if (c.simulate) {
+    if (!showVideo) {
+      simTarget = null;
+      tag.textContent = 'VIDEO OFF';
+      tag.className = 'vtag';
+      fps.textContent = '';
+      message.hidden = false;
+      message.textContent = 'Video off on this screen – press “📺 Video off” to show it again';
+      ctx.fillStyle = '#05070d';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    } else if (c.simulate) {
       tag.textContent = 'SIM';
       tag.className = 'vtag sim';
       fps.textContent = '';
@@ -366,6 +423,9 @@ export function createCameras(root, app) {
       const k = state.cameras.map((c) => c.id).join(',');
       if (k !== key) {
         key = k;
+        // one camera: the whole window is one screen (no scrolling), see .layout.fit in styles.css
+        root.classList.toggle('single', state.cameras.length === 1);
+        root.parentElement?.classList.toggle('fit', state.cameras.length === 1);
         root.replaceChildren();
         cards.clear();
         if (!state.cameras.length) {

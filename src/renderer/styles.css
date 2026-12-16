@@ -325,3 +325,89 @@ label.inline { display: inline-flex; align-items: center; gap: 7px; color: var(-
 .ipad-dialog .endpoint { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(148,163,184,0.15); }
 .ipad-dialog .endpoint code { color: #7dd3fc; word-break: break-all; font-size: 15px; }
 .ipad-dialog .grow { flex: 1; }
+
+/* ---------- camera card parts (stacked by default: picture, then tools) ---------- */
+.cam-body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.cam-tools { display: flex; flex-direction: column; flex: 1; }
+.bottom-panel .tabs { align-items: flex-end; }
+.bottom-panel .tab.fold { color: var(--faint); font-size: 12.5px; }
+.layout:not(.fit) .bottom-panel .tab.fold { display: none; }
+
+/* ---------- one camera: everything on one screen, no scrolling ----------
+   picture on the left (as big as the room allows, always 16:9), every tool in a column on the right;
+   the bottom panel folds to its tabs. Narrow / portrait screens (iPad upright): tools under the picture. */
+.layout.fit { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 14px; }
+.layout.fit > .scenes-panel, .layout.fit > .bottom-panel { flex: none; }
+.layout.fit .scene-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; padding: 10px 12px 12px; }
+.layout.fit .scene { min-height: 66px; padding: 10px 12px; }
+.layout.fit .scene .name { font-size: 16px; }
+.layout.fit .panel-head { padding: 8px 14px; }
+.layout.fit .bottom-panel.collapsed .tab-body { display: none; }
+.layout.fit .bottom-panel.collapsed .tabs { border-bottom: none; padding-bottom: 6px; }
+.layout.fit .bottom-panel.collapsed .tab.active { background: none; border-color: transparent; color: var(--muted); }
+.layout.fit .bottom-panel:not(.collapsed) .tab-body { max-height: 38vh; overflow: auto; }
+.cameras.single { flex: 1; min-height: 240px; display: flex; }
+.cameras.single .cam { flex: 1; min-width: 0; }
+.cameras.single .cam-head { padding: 8px 12px 8px 14px; }
+.cameras.single .cam-body { flex-direction: row; gap: 12px; padding: 0 12px 12px; }
+.cameras.single .cam-main { flex: 1; min-width: 0; min-height: 0; container-type: size; display: flex; align-items: flex-start; justify-content: center; }
+.cameras.single .video { margin: 0; flex: none; width: min(100cqw, 100cqh * 16 / 9); height: auto; }
+.cameras.single .cam-tools {
+  flex: none; width: clamp(440px, 32vw, 560px); overflow: auto; align-self: flex-start; max-height: 100%;
+  display: grid; grid-template-columns: auto auto 1fr; grid-template-areas: "track track track" "err err err" "stick rocker side" "foot foot foot";
+  column-gap: 12px; align-items: center;
+  border: 1px solid var(--border); border-radius: 12px; background: rgba(2, 6, 23, 0.25);
+}
+.cameras.single .cam-controls { display: contents; }
+.cameras.single .track-bar { grid-area: track; padding: 10px 12px 0; }
+.cameras.single .cam-error { grid-area: err; padding: 6px 12px 0; }
+.cameras.single .stick { grid-area: stick; margin: 12px 0 12px 12px; width: 150px; height: 150px; }
+.cameras.single .stick-knob { width: 58px; height: 58px; margin: -29px 0 0 -29px; }
+.cameras.single .rocker { grid-area: rocker; width: 48px; height: 150px; border-radius: 24px; }
+.cameras.single .cam-side { grid-area: side; padding-right: 12px; }
+.cameras.single .minimap, .cameras.single .zoombar.mini { height: 64px; }
+.cameras.single .cam-foot { grid-area: foot; border-radius: 0 0 12px 12px; }
+/* narrow / upright screens (iPad portrait): tools under the picture, full width */
+@media (max-aspect-ratio: 5 / 4) {
+  .cameras.single .cam-body { flex-direction: column; }
+  .cameras.single .cam-tools { width: auto; align-self: stretch; }
+  .cameras.single .cam-main { justify-content: center; }
+}
+/* short windows: smaller joystick so everything still fits */
+@media (max-height: 820px) {
+  .cameras.single .stick { width: 124px; height: 124px; margin: 10px 0 10px 12px; }
+  .cameras.single .stick-knob { width: 48px; height: 48px; margin: -24px 0 0 -24px; }
+  .cameras.single .rocker { width: 42px; height: 124px; }
+  .cameras.single .minimap, .cameras.single .zoombar.mini { height: 52px; }
+  .layout.fit .scene { min-height: 58px; }
+}
+
+/* ---------- in a browser (iPad): see app.js / src/web/app-shim.js ---------- */
+body.web .local-only { display: none !important; }
+html.ptz-offline body.web .layout { opacity: 0.45; pointer-events: none; }
+body.web { -webkit-user-select: none; -webkit-touch-callout: none; overscroll-behavior: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+body.web .btn, body.web .scene, body.web .tab { touch-action: manipulation; }
+@media (max-width: 1100px) {
+  .topbar { gap: 10px; padding: 8px 12px; }
+  .brand { min-width: 0; }
+  .brand-sub { display: none; }
+  .topbar-status .chip:nth-child(n + 3) { display: none; }
+}
+
+/* the Track button: big everywhere (easy to hit, also with a finger) */
+.track-bar { gap: 10px; }
+.track-bar .btn.track-btn { padding: 10px 22px; min-height: 44px; font-size: 16px; font-weight: 700; border-radius: 11px; }
+.track-bar .btn.track-btn.on { box-shadow: 0 0 0 1px #22c55e, 0 0 18px rgba(34, 197, 94, 0.35); }
+.track-bar select.input.small { padding: 9px 10px; font-size: 14px; min-height: 44px; }
+
+/* 📺 video on/off (per camera, per device) */
+.cam .btn.video-toggle { min-height: 30px; }
+.cam .btn.video-toggle.off { color: #fcd34d; border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.1); }
+.cam.video-off .video-overlay, .cam.video-off .video-cross, .cam.video-off .video-hud { display: none; }
+/* short windows: tighter tool column */
+@media (max-height: 720px) {
+  .cameras.single .stick { width: 112px; height: 112px; margin: 8px 0 8px 12px; }
+  .cameras.single .rocker { height: 112px; }
+  .cameras.single .track-bar { padding-top: 8px; }
+  .cameras.single .cam-foot { padding: 8px 12px; }
+}

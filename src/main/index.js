@@ -124,7 +124,7 @@ function start(ctx) {
       },
     },
   });
-  api = new ApiServer({ controller, getConfig: () => store.config, logger });
+  api = new ApiServer({ controller, getConfig: () => store.config, logger, video });
 
   controller.on('state', (s) => send('state', s));
   controller.on('notice', (n) => send('notice', n)); // e.g. tracking stopped by its safety watchdog

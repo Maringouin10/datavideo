@@ -221,20 +221,48 @@ export function createBottom(root, app) {
   const body = h('div', { class: 'tab-body' });
   const tabs = h('div', { class: 'tabs', role: 'tablist' });
   let current = 'smooth';
-  const show = (name) => {
+  // Folding (only has an effect in the one-screen layout, .layout.fit): the tabs stay visible,
+  // the content opens on demand so the camera keeps the room. Remembered between launches.
+  const stored = (() => {
+    try {
+      return localStorage.getItem('ptz-bottom-open');
+    } catch {
+      return null;
+    }
+  })();
+  let open = stored === '1';
+  const fold = h('button', { class: 'tab fold', title: 'Show / hide this panel', 'aria-label': 'Show or hide this panel' });
+  const setOpen = (on) => {
+    open = on;
+    root.classList.toggle('collapsed', !open);
+    fold.textContent = open ? '▾ Hide' : '▴ Show';
+    try {
+      localStorage.setItem('ptz-bottom-open', open ? '1' : '0');
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  fold.addEventListener('click', () => setOpen(!open));
+  const show = (name, { toggle = false } = {}) => {
+    if (toggle && name === current) return setOpen(!open);
     current = name;
     for (const b of tabs.children) b.classList.toggle('active', b.dataset.tab === name);
     body.replaceChildren(views[name].el);
+    if (toggle) setOpen(true);
+    return undefined;
   };
   for (const name of Object.keys(views)) {
-    tabs.append(h('button', { class: 'tab', role: 'tab', dataset: { tab: name }, text: labels[name], on: { click: () => show(name) } }));
+    tabs.append(h('button', { class: 'tab', role: 'tab', dataset: { tab: name }, text: labels[name], on: { click: () => show(name, { toggle: true }) } }));
   }
+  tabs.append(h('span', { class: 'spacer' }), fold);
   root.append(tabs, body);
   show(current);
+  setOpen(open);
   return {
     log: views.log,
     focusSmooth(id) {
       show('smooth');
+      setOpen(true);
       views.smooth.focus(id);
       root.scrollIntoView({ behavior: 'smooth', block: 'end' });
     },

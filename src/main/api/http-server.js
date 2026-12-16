@@ -41,8 +41,43 @@ const WEB_FILES = {
   '/ipad.js': { file: 'ipad.js', type: 'text/javascript; charset=utf-8' },
   '/ipad.css': { file: 'ipad.css', type: 'text/css; charset=utf-8' },
   '/ipad-icon.svg': { file: 'ipad-icon.svg', type: 'image/svg+xml' },
+  '/app-shim.js': { file: 'app-shim.js', type: 'text/javascript; charset=utf-8' },
 };
-const WEB_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const WEB_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/**
+ * The app's own window, for a browser (iPad): /app/ serves src/renderer as it is (same page, same
+ * code), with app-shim.js standing in for Electron's preload (window.ptz over the WebSocket).
+ * Only .js / .css files inside src/renderer, plus the page itself. Like the iPad page, these hold
+ * no data and no secret; every action and the video still need the token.
+ */
+const APP_DIR = path.join(__dirname, '..', '..', 'renderer');
+const APP_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+
+function appFile(pathname) {
+  if (pathname === '/app/' || pathname === '/app/index.html') return { page: true };
+  if (!pathname.startsWith('/app/')) return null;
+  const rel = decodeURIComponent(pathname.slice(5));
+  const type = APP_TYPES[path.extname(rel)];
+  if (!type || rel.includes('..') || rel.includes('\\') || rel.startsWith('/')) return null;
+  const file = path.join(APP_DIR, rel);
+  if (!file.startsWith(APP_DIR + path.sep)) return null;
+  return { file, type };
+}
+
+/** index.html for the browser: the Electron-only CSP is replaced by the header CSP, and the shim loads first. */
+function appPage(html) {
+  return html
+    .replace(/<meta\s+http-equiv="Content-Security-Policy"[\s\S]*?\/>\s*/i, '')
+    .replace('<head>', '<head>\n    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />\n    <meta name="apple-mobile-web-app-capable" content="yes" />\n    <meta name="theme-color" content="#070b16" />\n    <script src="/app-shim.js"></script>');
+}
+
+/** One live-video frame on the wire: 4-byte big-endian length, then the JPEG. */
+function videoPacket(jpeg) {
+  const head = Buffer.alloc(4);
+  head.writeUInt32BE(jpeg.length, 0);
+  return Buffer.concat([head, jpeg]);
+}
 
 /** This computer's IPv4 addresses on the local network (what to type on the iPad). */
 function lanAddresses() {
@@ -76,8 +111,10 @@ class ApiServer {
   /**
    * @param {{controller:import('../controller').Controller, getConfig:()=>object, logger:object}} deps
    */
-  constructor({ controller, getConfig, logger }) {
+  constructor({ controller, getConfig, logger, video = null }) {
     this.controller = controller;
+    this.video = video; // VideoManager: live pictures for /api/video/<camera> (browser version of the app)
+    this.video?.setMaxListeners?.(0); // one listener per open video stream (iPads × cameras)
     this.getConfig = getConfig;
     this.log = logger.scope('api');
     this.server = null;
@@ -86,6 +123,8 @@ class ApiServer {
     this.listening = null; // {host, port}
     this.requests = 0;
     this._onState = (state) => this.ws?.broadcast(JSON.stringify({ event: 'state', data: state }));
+    this._onBoxes = (b) => this.ws?.broadcast(JSON.stringify({ event: 'boxes', data: b }));
+    this._onNotice = (n) => this.ws?.broadcast(JSON.stringify({ event: 'notice', data: n }));
   }
 
   status() {
@@ -145,6 +184,8 @@ class ApiServer {
       this.listening = { host: cfg.host, port: addr.port };
       this.error = null;
       this.controller.on('state', this._onState);
+      this.controller.on('boxes', this._onBoxes);
+      this.controller.on('notice', this._onNotice);
       this.log.info(`Stream Deck API on http://${cfg.host}:${addr.port}  (WebSocket /ws)`);
     } catch (e) {
       this.error = e.code === 'EADDRINUSE' ? `port ${cfg.port} is already in use` : e.message;
@@ -157,6 +198,8 @@ class ApiServer {
 
   async stop() {
     this.controller.off('state', this._onState);
+    this.controller.off('boxes', this._onBoxes);
+    this.controller.off('notice', this._onNotice);
     this.ws?.close();
     this.ws = null;
     const server = this.server;
@@ -188,8 +231,36 @@ class ApiServer {
     res.end(text);
   }
 
+  _sendAppPage(res) {
+    fs.readFile(path.join(APP_DIR, 'index.html'), 'utf8', (err, html) => {
+      if (err) return this._send(res, 404, { ok: false, error: 'not found' });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': WEB_CSP, 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
+      return res.end(appPage(html));
+    });
+  }
+
+  /**
+   * Live video of one camera for the browser version of the app: an endless response of
+   * [4-byte length][JPEG] packets. A slow client loses frames, never delays the others.
+   */
+  _streamVideo(req, res, cameraId) {
+    if (!this.video) return this._send(res, 404, { ok: false, error: 'no video' });
+    if (!this.controller.getState().cameras.some((c) => c.id === cameraId)) return this._send(res, 404, { ok: false, error: `unknown camera "${cameraId}"` });
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.flushHeaders?.();
+    const onFrame = (id, jpeg) => {
+      if (id !== cameraId || res.writableLength > 1_500_000) return;
+      res.write(videoPacket(jpeg));
+    };
+    this.video.on('frame', onFrame);
+    const done = () => this.video.off('frame', onFrame);
+    req.on('close', done);
+    res.on('close', done);
+    return undefined;
+  }
+
   _sendWebFile(res, { file, type }) {
-    fs.readFile(path.join(WEB_DIR, file), (err, data) => {
+    fs.readFile(path.isAbsolute(file) ? file : path.join(WEB_DIR, file), (err, data) => {
       if (err) return this._send(res, 404, { ok: false, error: 'not found' });
       res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': WEB_CSP, 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
       return res.end(data);
@@ -200,10 +271,18 @@ class ApiServer {
     this.requests++;
     const url = new URL(req.url, 'http://x');
     const denied = this._authorize(req, url);
-    const web = req.method === 'GET' ? WEB_FILES[url.pathname] : null;
+    const web = req.method === 'GET' ? WEB_FILES[url.pathname] || appFile(url.pathname) || (url.pathname === '/app' ? { redirect: true } : null) : null;
     if (denied && !(web && denied.status === 401)) return this._send(res, denied.status, { ok: false, error: denied.text });
     if (req.method !== 'GET' && req.method !== 'POST') return this._send(res, 405, { ok: false, error: 'use GET or POST' });
+    if (web?.redirect) {
+      // relative paths in the page (app.js, styles.css) need the trailing slash
+      res.writeHead(302, { Location: `/app/${url.search}`, 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    if (web?.page) return this._sendAppPage(res);
     if (web) return this._sendWebFile(res, web);
+    const videoMatch = req.method === 'GET' && /^\/api\/video\/([^/]+)$/.exec(url.pathname);
+    if (videoMatch) return this._streamVideo(req, res, decodeURIComponent(videoMatch[1]));
 
     if (url.pathname === '/' || url.pathname === '/index.html') return this._send(res, 200, this._indexPage(), 'text/html; charset=utf-8');
     if (url.pathname === '/api/endpoints') {
@@ -293,4 +372,4 @@ function readJson(req) {
   });
 }
 
-module.exports = { ApiServer, hostAllowed, tokenMatches, lanAddresses };
+module.exports = { ApiServer, hostAllowed, tokenMatches, lanAddresses, appFile, appPage, videoPacket };

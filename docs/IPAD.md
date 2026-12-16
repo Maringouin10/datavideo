@@ -5,6 +5,16 @@ A touch control page served by PTZ Director itself: open it in Safari on an iPad
 - **Scenes** – every scene, with the move's progress, and a big **STOP**.
 - **Smooth path** – one button per camera: a smooth move to an end point you set by pointing the camera.
 - **After Black** – one button per camera: during a blackout the camera goes to its full shot, and as soon as the light is back it frames everybody on stage, then switches itself off.
+- **🎛 Control** – the app's own window on the iPad: live video, joystick, zoom rocker, person tracking, scenes and *Save to scene*, all on one screen. Same page as on the computer, so it looks and works the same.
+
+## Control page (the app's window on the iPad)
+
+Address: the iPad address with `/app/` instead of `/ipad` (e.g. `http://192.168.1.20:9000/app/`), or the **🎛 Control** button on the iPad page (**📱 iPad pages** goes back). The **📱 iPad** dialog in the app lists both.
+
+- It is the app's own page, served by the app: everything goes through the same WebSocket as the iPad page, and the live video comes from the computer (its ffmpeg) over the network (`/api/video/<camera>`, ~15 pictures per second).
+- Settings, updates, test mode and scene editing stay on the computer (those buttons are hidden on the iPad).
+- **📺 Video on / off** on each camera: turns the picture off *on this screen only* (remembered per device). On the iPad the picture is then not downloaded at all (saves the Wi-Fi). The computer keeps reading the camera, because tracking and After Black need the pictures.
+- With one camera, the page fits the screen without scrolling (landscape: picture left, tools right; portrait: tools under the picture). The panel at the bottom (Smooth-to-Point, Stream Deck, Log) opens from its tabs.
 
 ## Opening it
 

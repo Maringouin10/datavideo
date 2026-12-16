@@ -151,6 +151,7 @@
   }
   showPage(start);
 
+  $('control').href = `/app/${location.search}`;
   pressable($('stop'), { onTap: () => call('stop', {}).then((r) => r && toast('All cameras stopped', 'ok', 1500)) });
   $('lights').addEventListener('click', () => call('simLights', {}));
 

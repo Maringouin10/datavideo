@@ -75,7 +75,7 @@ function renderChrome(state) {
       }),
       test.lockedByLaunchFlag
         ? h('span', { class: 'note', text: 'started with --simulate' })
-        : h('button', { class: 'btn small', text: 'Back to real cameras', on: { click: () => setTestMode(false) } }),
+        : h('button', { class: 'btn small local-only', text: 'Back to real cameras', on: { click: () => setTestMode(false) } }),
     );
   }
 
@@ -85,7 +85,7 @@ function renderChrome(state) {
     banner.replaceChildren(
       h('span', { text: '⚠' }),
       h('span', { class: 'grow', text: `config.json: ${problems[0]}${problems.length > 1 ? ` (+${problems.length - 1} more in the Log)` : ''}` }),
-      h('button', { class: 'btn small', text: 'Open settings', on: { click: () => openSettings(app) } }),
+      h('button', { class: 'btn small local-only', text: 'Open settings', on: { click: () => openSettings(app) } }),
     );
   }
 }
@@ -116,7 +116,18 @@ async function setTestMode(on) {
 }
 document.getElementById('btn-test').addEventListener('click', () => app.state && setTestMode(!app.state.testMode.on));
 document.getElementById('btn-settings').addEventListener('click', () => app.state && openSettings(app));
-document.getElementById('btn-ipad').addEventListener('click', () => app.state && openIpad(app));
+// In a browser (iPad, served at /app/ by the API server): settings, updates, test mode and scene
+// editing stay on the computer (.local-only is hidden), and the iPad button goes to the iPad pages.
+const WEB = !!window.ptz.web;
+document.body.classList.toggle('web', WEB);
+if (WEB) {
+  const ipadBtn = document.getElementById('btn-ipad');
+  ipadBtn.title = 'iPad pages: big scene buttons, smooth path, After Black';
+  ipadBtn.lastChild.textContent = ' iPad pages';
+  ipadBtn.addEventListener('click', () => location.assign(`/ipad${location.search}`));
+} else {
+  document.getElementById('btn-ipad').addEventListener('click', () => app.state && openIpad(app));
+}
 document.getElementById('btn-update').addEventListener('click', () => app.state && openUpdate(app));
 
 // Keyboard: 1-9 recall scenes, Esc stops everything (unless typing or a dialog is open).

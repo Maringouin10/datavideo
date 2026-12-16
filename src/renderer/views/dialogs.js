@@ -501,7 +501,7 @@ export async function openIpad(app) {
   const row = (url) => h('div', { class: 'endpoint' },
     h('code', { class: 'grow', text: url }),
     h('button', { class: 'btn small', text: 'Copy', on: { click: () => call('copyText', { text: url }).then((r) => r && toast('Copied', 'ok', 1200)) } }));
-  body.append(h('p', { text: 'The iPad mode is a web page served by this app: the scenes, one smooth-path button per camera, and After Black. Open it in Safari on the iPad (then Share → Add to Home Screen), or on this computer.' }));
+  body.append(h('p', { text: 'The iPad mode is a web page served by this app: the scenes, one smooth-path button per camera, and After Black. The full control page is this same window (live video, joystick, zoom, tracking). Open them in Safari on the iPad (then Share → Add to Home Screen), or on this computer.' }));
   if (!links.listening) {
     body.append(h('p', { class: 'note warn', text: 'The API server is not running – switch it on in Settings → API server.' }));
   } else if (!links.lanAccess) {
@@ -523,7 +523,11 @@ export async function openIpad(app) {
       }),
     );
   } else {
-    body.append(h('h4', { text: 'On the iPad (same Wi-Fi / network), open:' }), ...links.urls.map(row));
+    body.append(
+      h('h4', { text: 'On the iPad (same Wi-Fi / network), open:' }), ...links.urls.map(row),
+      h('h4', { text: 'This window on the iPad (video, joystick, scenes, tracking), open:' }),
+      ...links.urls.map((u) => row(u.replace('/ipad', '/app/'))),
+    );
     if (!links.tokenRequired) body.append(h('p', { class: 'note', text: 'Tip: on a shared network, set an access token in Settings → API server; these links then include it.' }));
   }
   modal({
