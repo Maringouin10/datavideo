@@ -45,7 +45,7 @@ if command -v apt-get >/dev/null 2>&1 && [ -n "$SUDO" ]; then
   $SUDO apt-get update -qq || warn "apt-get update a échoué, on continue"
   # premier nom qui existe (Ubuntu 24.04+ a renommé plusieurs bibliothèques avec le suffixe t64)
   pick() { for n in "$@"; do if apt-cache show "$n" >/dev/null 2>&1; then echo "$n"; return; fi; done; }
-  pkgs=(curl ca-certificates tar xz-utils libnss3 libdrm2 libgbm1 libxss1 libxtst6 libxrandr2
+  pkgs=(curl ca-certificates tar xz-utils unzip libnss3 libdrm2 libgbm1 libxss1 libxtst6 libxrandr2
         libxcomposite1 libxdamage1 libpango-1.0-0 libnotify4 libsecret-1-0 xdg-utils)
   for alt in "libasound2t64 libasound2" "libgtk-3-0t64 libgtk-3-0" "libatk1.0-0t64 libatk1.0-0" \
              "libatk-bridge2.0-0t64 libatk-bridge2.0-0" "libcups2t64 libcups2"; do
@@ -54,7 +54,7 @@ if command -v apt-get >/dev/null 2>&1 && [ -n "$SUDO" ]; then
   done
   $SUDO apt-get install -y -qq "${pkgs[@]}" || warn "Certains paquets n'ont pas pu être installés ; l'application peut quand même fonctionner."
 elif command -v dnf >/dev/null 2>&1 && [ -n "$SUDO" ]; then
-  $SUDO dnf install -y curl tar xz nss atk at-spi2-atk cups-libs libdrm gtk3 mesa-libgbm libXScrnSaver \
+  $SUDO dnf install -y curl tar xz unzip nss atk at-spi2-atk cups-libs libdrm gtk3 mesa-libgbm libXScrnSaver \
     libXtst alsa-lib xdg-utils || warn "Certains paquets n'ont pas pu être installés."
 else
   warn "Gestionnaire de paquets non reconnu (ou pas de sudo) : installez vous-même curl, tar et les bibliothèques GTK3/NSS si l'application ne démarre pas."
@@ -110,6 +110,18 @@ cd "$APP_DIR"
 npm install --no-audit --no-fund --loglevel=error
 
 ELECTRON="$APP_DIR/node_modules/electron/dist/electron"
+if [ ! -x "$ELECTRON" ]; then
+  # plan B (proxy, réseau filtré…) : télécharger Electron nous-mêmes, comme le ferait son installeur
+  ev="$(node -p "require('./node_modules/electron/package.json').version")"
+  warn "Electron ne s'est pas installé tout seul ; téléchargement direct de la version $ev…"
+  tmp="$(mktemp -d)"
+  if curl -fL --progress-bar "https://github.com/electron/electron/releases/download/v$ev/electron-v$ev-linux-$NODE_ARCH.zip" -o "$tmp/e.zip"; then
+    rm -rf node_modules/electron/dist && mkdir -p node_modules/electron/dist
+    unzip -q "$tmp/e.zip" -d node_modules/electron/dist
+    printf 'electron' > node_modules/electron/path.txt
+  fi
+  rm -rf "$tmp"
+fi
 [ -x "$ELECTRON" ] || die "Electron n'a pas été installé (vérifiez la connexion Internet puis relancez le script)."
 
 # Bac à sable de Chromium : chrome-sandbox doit appartenir à root avec le bit setuid.

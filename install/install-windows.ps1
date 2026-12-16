@@ -105,6 +105,20 @@ try {
   } finally { Pop-Location }
 
   $electron = Join-Path $AppDir 'node_modules\electron\dist\electron.exe'
+  if (-not (Test-Path $electron)) {
+    # plan B (proxy, reseau filtre...) : telecharger Electron nous-memes, comme le ferait son installeur
+    $ev = (Get-Content (Join-Path $AppDir 'node_modules\electron\package.json') -Raw | ConvertFrom-Json).version
+    Warn "Electron ne s'est pas installe tout seul ; telechargement direct de la version $ev..."
+    $ez = Join-Path $env:TEMP "electron-$ev.zip"
+    try {
+      Invoke-WebRequest "https://github.com/electron/electron/releases/download/v$ev/electron-v$ev-win32-$arch.zip" -OutFile $ez -UseBasicParsing
+      $dist = Join-Path $AppDir 'node_modules\electron\dist'
+      if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+      Expand-Archive $ez -DestinationPath $dist -Force
+      Set-Content -Path (Join-Path $AppDir 'node_modules\electron\path.txt') -Value 'electron.exe' -NoNewline -Encoding ASCII
+      Remove-Item -Force $ez
+    } catch { Warn "Echec : $($_.Exception.Message)" }
+  }
   if (-not (Test-Path $electron)) { Die 'Electron n''a pas ete installe (verifiez la connexion Internet puis relancez le script).' }
   if (Test-Path (Join-Path $AppDir 'node_modules\ffmpeg-static\ffmpeg.exe')) { Write-Host 'ffmpeg : OK (video RTSP disponible)' }
   else { Warn 'ffmpeg introuvable : la video en direct sera desactivee.' }
