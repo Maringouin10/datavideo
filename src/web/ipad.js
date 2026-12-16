@@ -1,14 +1,28 @@
-// PTZ Director – iPad control page.
+// PTZ Director – iPad SHOW page.
 //
 // Served by the app's own server (http://<computer>:9000/ipad) and driven entirely through the
 // WebSocket /ws: the same actions as the app and the Stream Deck, and the same live state.
+//
+// Built for a live show, with the PTZ console and the vision mixer in the other hands:
+//   SHOW   one screen, nothing to scroll; scenes as huge tiles, three big buttons per camera
+//          (PATH, AFTER BLACK, TRACK), a huge STOP. Every button acts on the first tap; nothing
+//          in SHOW mode saves or overwrites anything.
+//   SETUP  entered by HOLDING the SETUP button: everything that saves (path end, After Black full
+//          shot, tracking framing, path duration).
 // Plain script, no build step, no dependency. Text always goes through textContent.
 'use strict';
 
 (() => {
   const token = new URLSearchParams(location.search).get('token') || '';
   const HOLD_MS = 700;
-  const DURATIONS = [2, 3, 5, 8, 12, 20];
+  const DURATIONS = [3, 5, 8, 12, 20];
+  const FRAMINGS = [
+    ['keep', 'Zoom actuel'],
+    ['wide', 'Large'],
+    ['medium', 'Moyen'],
+    ['close', 'Serré'],
+  ];
+  const FRAMING_LABEL = Object.fromEntries(FRAMINGS);
 
   // ---------------------------------------------------------------- helpers
   const $ = (id) => document.getElementById(id);
@@ -18,13 +32,12 @@
       if (v === undefined || v === null || v === false) continue;
       if (k === 'class') el.className = v;
       else if (k === 'text') el.textContent = v;
-      else if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
       else el.setAttribute(k, v === true ? '' : v);
     }
     for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
     return el;
   }
-  function toast(text, kind = 'info', ms = 3500) {
+  function toast(text, kind = 'info', ms = 2600) {
     const el = h('div', { class: `toast ${kind}`, text });
     $('toasts').append(el);
     setTimeout(() => el.remove(), ms);
@@ -32,11 +45,27 @@
   const setText = (el, text) => {
     if (el.textContent !== text) el.textContent = text;
   };
-  const fmtPos = (p) => (p ? `pan ${p.pan} · tilt ${p.tilt} · zoom ${p.zoom}` : '');
+  const sec = (ms) => `${(ms / 1000).toFixed(ms % 1000 ? 1 : 0)} s`;
+  const store = {
+    get(k, d) {
+      try {
+        return localStorage.getItem(k) ?? d;
+      } catch {
+        return d;
+      }
+    },
+    set(k, v) {
+      try {
+        localStorage.setItem(k, v);
+      } catch {
+        /* private mode */
+      }
+    },
+  };
 
   /**
-   * Tap = onTap, hold = onHold (if given). Uses pointer events so it works with fingers and a mouse;
-   * the button shows a filling bar while held.
+   * Tap = onTap (on release), hold = onHold (if given). The button lights up the instant it is
+   * touched, so the hand knows it was taken. Works with fingers and a mouse.
    */
   function pressable(el, { onTap, onHold }) {
     let timer = null;
@@ -47,18 +76,19 @@
       active = false;
       clearTimeout(timer);
       el.classList.remove('holding');
+      setTimeout(() => el.classList.remove('hit'), 120);
       if (!cancelled && !fired) onTap?.();
     };
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button !== 0) return;
       active = true;
       fired = false;
+      el.classList.add('hit');
       if (onHold) {
         el.classList.add('holding');
         timer = setTimeout(() => {
           fired = true;
           el.classList.remove('holding');
-          navigator.vibrate?.(30);
           onHold();
         }, HOLD_MS);
       }
@@ -75,15 +105,16 @@
   const pending = new Map();
   let retryMs = 500;
   let state = null;
+  let connected = false;
 
   function connect() {
     const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-    setConn('connecting…', '');
     ws = new WebSocket(url);
     ws.onopen = () => {
       retryMs = 500;
-      setConn('connected', 'ok');
-      document.body.classList.remove('offline');
+      connected = true;
+      $('offline').hidden = true;
+      if (state) render(state);
     };
     ws.onmessage = (e) => {
       let msg;
@@ -93,67 +124,61 @@
         return;
       }
       if (msg.event === 'state') return render(msg.data);
+      if (msg.event === 'notice') return toast(msg.data.text, msg.data.level === 'warn' ? 'warn' : 'info', 5000);
       const p = pending.get(msg.id);
       if (!p) return undefined;
       pending.delete(msg.id);
-      return msg.ok ? p.resolve(msg.result) : p.reject(new Error(msg.error || 'error'));
+      return msg.ok ? p.resolve(msg.result) : p.reject(new Error(msg.error || 'erreur'));
     };
     ws.onclose = () => {
-      for (const p of pending.values()) p.reject(new Error('connection lost'));
+      for (const p of pending.values()) p.reject(new Error('connexion perdue'));
       pending.clear();
-      document.body.classList.add('offline');
-      setConn(token ? 'offline – retrying' : 'offline – retrying (token missing?)', 'bad');
+      connected = false;
+      // the show page must never look alive while it is not: full red screen
+      $('offline').hidden = false;
+      setText($('offline-why'), token || location.hostname === '127.0.0.1' || location.hostname === 'localhost'
+        ? "L'iPad ne joint pas l'app sur l'ordinateur (app fermée ? Wi-Fi ?). Nouvel essai automatique…"
+        : "L'iPad ne joint pas l'app (app fermée ? Wi-Fi ? lien sans ?token=… ?). Nouvel essai automatique…");
       setTimeout(connect, retryMs);
-      retryMs = Math.min(5000, retryMs * 2);
+      retryMs = Math.min(3000, retryMs * 2);
     };
-  }
-  function setConn(text, cls) {
-    const el = $('conn');
-    el.textContent = text;
-    el.className = `conn ${cls}`;
   }
 
   /** Run an app action. Errors become a red toast and resolve to undefined. */
   function call(action, params = {}) {
     if (!ws || ws.readyState !== 1) {
-      toast('Not connected to the app', 'error');
+      toast('Pas connecté à l\'app', 'error');
       return Promise.resolve(undefined);
     }
     const id = nextId++;
     ws.send(JSON.stringify({ id, action, params }));
     return new Promise((resolve, reject) => pending.set(id, { resolve, reject })).catch((e) => {
-      toast(e.message, 'error', 6000);
+      toast(e.message, 'error', 5000);
       return undefined;
     });
   }
 
-  // ---------------------------------------------------------------- pages
-  const PAGES = ['scenes', 'path', 'afterblack'];
-  function showPage(name) {
-    if (!PAGES.includes(name)) name = 'scenes';
-    for (const p of PAGES) $(`page-${p}`).classList.toggle('on', p === name);
-    for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t.dataset.page === name);
-    try {
-      localStorage.setItem('ptz-ipad-page', name);
-    } catch {
-      /* private mode */
-    }
-    if (location.hash !== `#${name}`) history.replaceState(null, '', `${location.pathname}${location.search}#${name}`);
+  // ---------------------------------------------------------------- SHOW / SETUP
+  let setup = false;
+  const modeBtn = $('mode');
+  function setMode(on) {
+    setup = on;
+    document.body.classList.toggle('setup', on);
+    document.body.classList.toggle('show', !on);
+    $('setupbar').hidden = !on;
+    setText(modeBtn.querySelector('.lbl'), on ? '✓ TERMINÉ' : '⚙ SETUP');
+    modeBtn.title = on ? 'Revenir au mode spectacle' : 'Maintenir pour passer en réglages';
+    if (state) render(state);
   }
-  for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => showPage(t.dataset.page));
-  let start = location.hash.slice(1);
-  if (!start) {
-    try {
-      start = localStorage.getItem('ptz-ipad-page') || 'scenes';
-    } catch {
-      start = 'scenes';
-    }
-  }
-  showPage(start);
+  // entering SETUP needs a hold (no accidental switch mid-show); leaving it is a tap
+  pressable(modeBtn, {
+    onTap: () => (setup ? setMode(false) : toast('Maintiens SETUP pour les réglages', 'warn', 1800)),
+    onHold: () => setMode(!setup),
+  });
 
-  $('control').href = `/app/${location.search}`;
-  pressable($('stop'), { onTap: () => call('stop', {}).then((r) => r && toast('All cameras stopped', 'ok', 1500)) });
+  pressable($('stop'), { onTap: () => call('stop', {}).then((r) => r && toast('STOP – toutes les caméras', 'ok', 1400)) });
   $('lights').addEventListener('click', () => call('simLights', {}));
+  $('control').href = `/app/${location.search}`;
 
   /** Keep one DOM node per key and update it in place (a held button must survive state updates). */
   function keyed(container, items, key, create, update) {
@@ -172,145 +197,224 @@
     if (!same) container.replaceChildren(...wanted);
   }
 
-  // ----- scenes
+  // ---------------------------------------------------------------- status line
+  function renderStatus(st) {
+    const m = st.motion;
+    const scene = m.running && st.scenes.find((s) => s.id === m.sceneId);
+    const parts = [h('span', { class: 'pill ok', text: 'EN LIGNE' })];
+    if (st.testMode?.on) parts.push(h('span', { class: 'pill test', text: 'TEST (simulé)' }));
+    if (m.running) parts.push(h('span', { class: 'moving', text: `→ ${scene ? scene.name : 'mouvement'} ${Math.round(m.progress * 100)} %` }));
+    $('status').replaceChildren(...parts);
+    const lights = $('lights');
+    lights.hidden = !st.simWorld;
+    if (st.simWorld) {
+      setText(lights, st.simWorld.lights ? '💡' : '💡 OFF');
+      lights.title = st.simWorld.lights ? 'Test : éteindre le studio simulé (répéter After Black)' : 'Test : rallumer le studio simulé';
+    }
+  }
+
+  // ---------------------------------------------------------------- scenes
+  /** Columns so that the tiles fill the area with a pleasant landscape shape, all visible. */
+  function sceneColumns(n, w, hgt) {
+    let best = 1;
+    let bestScore = Infinity;
+    for (let cols = 1; cols <= Math.max(1, n); cols++) {
+      const rows = Math.ceil(n / cols);
+      const tw = w / cols;
+      const th = hgt / rows;
+      const score = Math.abs(Math.log(tw / th / 1.7)) + (rows * cols - n) * 0.15;
+      if (score < bestScore) {
+        bestScore = score;
+        best = cols;
+      }
+    }
+    return best;
+  }
+
+  function layoutScenes(n) {
+    const el = $('scenes');
+    const r = el.getBoundingClientRect();
+    const cols = sceneColumns(n, r.width || 800, r.height || 500);
+    el.style.setProperty('--cols', String(cols));
+    el.classList.toggle('many', (r.height || 500) / Math.ceil(n / cols) < 100);
+  }
+
   function renderScenes(st) {
-    $('scenes-empty').hidden = st.scenes.length > 0;
-    keyed($('scenes'), st.scenes, (s) => s.id, (s) => {
-      const el = h('button', { class: 'scene' }, h('span', { class: 'name' }), h('span', { class: 'meta' }), h('span', { class: 'progress' }));
-      el.addEventListener('click', () => call('recallScene', { id: el.dataset.key }));
+    const box = $('scenes');
+    if (!st.scenes.length) {
+      box.style.setProperty('--cols', '1');
+      box.replaceChildren(h('div', { class: 'empty', text: 'Aucune scène – crée-les dans l\'app sur l\'ordinateur.' }));
+      return;
+    }
+    if (box.querySelector('.empty')) box.replaceChildren();
+    layoutScenes(st.scenes.length);
+    keyed(box, st.scenes, (s) => s.id, () => {
+      const el = h('button', { class: 'scene' }, h('span', { class: 'num' }), h('span', { class: 'name' }), h('span', { class: 'meta' }), h('span', { class: 'bar' }));
+      pressable(el, { onTap: () => call('recallScene', { id: el.dataset.key }) });
       return el;
     }, (el, s) => {
       el.style.setProperty('--c', s.color || '#38bdf8');
+      setText(el.querySelector('.num'), String(st.scenes.indexOf(s) + 1));
       setText(el.querySelector('.name'), s.name);
-      const n = Object.keys(s.cameras).length;
-      setText(el.querySelector('.meta'), `${n} camera${n === 1 ? '' : 's'}${s.durationMs !== undefined ? ` · ${(s.durationMs / 1000).toFixed(1)} s` : ''}`);
       const running = st.motion.running && st.motion.sceneId === s.id;
-      el.classList.toggle('active', st.activeSceneId === s.id);
-      el.querySelector('.progress').style.width = running ? `${Math.round(st.motion.progress * 100)}%` : '0';
+      el.classList.toggle('active', st.activeSceneId === s.id || running);
+      setText(el.querySelector('.meta'), running ? `en route… ${Math.round(st.motion.progress * 100)} %` : s.durationMs !== undefined ? sec(s.durationMs) : '');
+      el.querySelector('.bar').style.width = running ? `${Math.round(st.motion.progress * 100)}%` : '0';
     });
   }
 
-  // ----- smooth path
+  // ---------------------------------------------------------------- cameras (SHOW)
+  const framingFor = (c) => (c.tracking?.on && c.tracking.framing) || store.get(`ptz-framing-${c.id}`, 'medium');
+
+  function act(cls, title) {
+    return h('button', { class: `act ${cls}` }, h('span', { class: 'fill' }), h('span', { class: 't', text: title }), h('span', { class: 's' }), h('span', { class: 'bar' }));
+  }
+
+  function createShowCard() {
+    const path = act('path', '▶ PATH');
+    const ab = act('ab', 'AFTER BLACK');
+    const track = act('track', 'TRACK');
+    const card = h('div', { class: 'cam' },
+      h('div', { class: 'cam-head' }, h('span', { class: 'dot' }), h('span', { class: 'name' }), h('span', { class: 'warn' })),
+      h('div', { class: 'acts' }, path, ab, track));
+    const cam = () => card.dataset.key.split(':')[1];
+    const camState = () => state?.cameras.find((c) => c.id === cam());
+    pressable(path, {
+      onTap: async () => {
+        const c = camState();
+        if (!c?.pathEnd) return toast('Fin du PATH pas réglée → maintiens SETUP', 'warn');
+        return call('pathPress', { camera: cam() });
+      },
+    });
+    pressable(ab, {
+      onTap: () => {
+        const c = camState();
+        if (!c?.afterBlack?.on && !c?.afterBlack?.full) return toast('Plan large pas réglé → maintiens SETUP', 'warn');
+        return call('afterBlackToggle', { camera: cam() });
+      },
+    });
+    pressable(track, {
+      onTap: () => {
+        const c = camState();
+        if (!c) return undefined;
+        return c.tracking?.on ? call('stopTracking', { camera: c.id }) : call('startTracking', { camera: c.id, framing: framingFor(c) });
+      },
+    });
+    return card;
+  }
+
+  function updateShowCard(card, c, st) {
+    card.classList.toggle('off', !c.enabled);
+    card.querySelector('.dot').classList.toggle('ok', c.online);
+    setText(card.querySelector('.name'), c.name);
+    setText(card.querySelector('.warn'), !c.enabled ? 'désactivée' : !c.online ? 'NE RÉPOND PAS' : '');
+    const [path, ab, track] = card.querySelectorAll('.acts > .act');
+
+    // ▶ PATH
+    const has = !!c.pathEnd;
+    const moving = c.moving && st.motion.running && st.motion.cameras?.includes(c.id) && !st.motion.sceneId;
+    path.classList.toggle('unset', !has);
+    path.classList.toggle('on', !!moving);
+    setText(path.querySelector('.s'), !has ? 'fin pas réglée' : moving ? 'en route…' : `vers la fin · ${sec(st.ipad.pathDurationMs)}`);
+    path.querySelector('.bar').style.width = moving ? `${Math.round(st.motion.progress * 100)}%` : '0';
+
+    // AFTER BLACK
+    const a = c.afterBlack || { on: false };
+    ab.classList.toggle('unset', !a.on && !a.full);
+    ab.classList.toggle('on', !!a.on);
+    ab.classList.toggle('pulse', !!a.on);
+    let sub;
+    if (a.on) sub = `${a.label || 'armé'}${a.phase === 'framing' && a.people ? ` · ${a.people} pers.` : ''} · toucher = annuler`;
+    else sub = a.full ? 'prêt' : 'plan large pas réglé';
+    setText(ab.querySelector('.s'), sub);
+
+    // TRACK
+    const t = c.tracking || { on: false };
+    const setupNeeded = !c.simulate && st.trackingSetup && st.trackingSetup.enabled !== false && !st.trackingSetup.ready;
+    track.classList.toggle('on', !!t.on);
+    track.classList.toggle('search', !!t.on && t.status !== 'tracking' && t.status !== 'lost');
+    track.classList.toggle('lost', !!t.on && t.status === 'lost');
+    track.classList.toggle('unset', !t.on && setupNeeded);
+    setText(track.querySelector('.t'), t.on ? 'TRACK ●' : 'TRACK');
+    setText(track.querySelector('.s'), setupNeeded && !t.on
+      ? 'détecteur à installer (ordinateur)'
+      : !t.on ? FRAMING_LABEL[framingFor(c)] || '' : t.status === 'tracking' ? `suit ✓ · ${FRAMING_LABEL[t.framing] || ''}` : t.status === 'lost' ? 'perdu – attend' : 'cherche…');
+  }
+
+  // ---------------------------------------------------------------- cameras (SETUP)
+  function createSetupCard() {
+    const saveEnd = act('', '📍 FIN PATH ICI');
+    const clearEnd = h('button', { class: 'btn clear', text: '✕ Effacer fin PATH' });
+    const saveFull = act('', '📷 PLAN LARGE ICI');
+    const frames = h('div', { class: 'frames' }, ...FRAMINGS.map(([id, label]) => h('button', { class: 'chip', 'data-f': id, text: label })));
+    const card = h('div', { class: 'cam' },
+      h('div', { class: 'cam-head' }, h('span', { class: 'dot' }), h('span', { class: 'name' }), h('span', { class: 'warn' }), clearEnd),
+      h('div', { class: 'setup-acts' }, saveEnd, saveFull, h('div', { class: 'frames-lbl', text: 'Cadrage du TRACK' }), frames));
+    const cam = () => card.dataset.key.split(':')[1];
+    pressable(saveEnd, { onTap: () => call('pathSave', { camera: cam() }).then((r) => r && toast('Fin du PATH enregistrée', 'ok')) });
+    pressable(clearEnd, { onTap: () => call('pathClear', { camera: cam() }) });
+    pressable(saveFull, { onTap: () => call('afterBlackSaveFull', { camera: cam() }).then((r) => r && toast('Plan large enregistré', 'ok')) });
+    for (const chip of frames.children) {
+      pressable(chip, {
+        onTap: () => {
+          store.set(`ptz-framing-${cam()}`, chip.dataset.f);
+          const c = state?.cameras.find((x) => x.id === cam());
+          if (c?.tracking?.on) call('setTrackingFraming', { camera: cam(), framing: chip.dataset.f });
+          if (state) render(state);
+        },
+      });
+    }
+    return card;
+  }
+
+  function updateSetupCard(card, c) {
+    card.classList.toggle('off', !c.enabled);
+    card.querySelector('.dot').classList.toggle('ok', c.online);
+    setText(card.querySelector('.name'), c.name);
+    setText(card.querySelector('.warn'), !c.online ? 'NE RÉPOND PAS' : '');
+    const [saveEnd, saveFull] = card.querySelectorAll('.setup-acts > .act');
+    setText(saveEnd.querySelector('.s'), c.pathEnd ? 'réglée ✓' : 'pas encore réglée');
+    setText(saveFull.querySelector('.s'), c.afterBlack?.full ? 'réglé ✓' : 'pas encore réglé');
+    card.querySelector('.btn.clear').hidden = !c.pathEnd;
+    const f = framingFor(c);
+    for (const chip of card.querySelectorAll('.frames .chip')) chip.classList.toggle('on', chip.dataset.f === f);
+  }
+
+  function renderCams(st) {
+    $('cams').hidden = !st.cameras.length;
+    document.querySelector('.stage').classList.toggle('no-cams', !st.cameras.length);
+    const mode = setup ? 'setup' : 'show';
+    keyed($('cams'), st.cameras, (c) => `${mode}:${c.id}`, () => (setup ? createSetupCard() : createShowCard()), (card, c) => (setup ? updateSetupCard(card, c) : updateShowCard(card, c, st)));
+  }
+
+  // ----- setup bar: path duration and curve
   let timingBuilt = false;
-  function renderPathTiming(st) {
+  function renderTiming(st) {
     const durations = $('path-durations');
     const easing = $('path-easing');
     if (!timingBuilt) {
       timingBuilt = true;
-      durations.replaceChildren(...DURATIONS.map((d) => h('button', { class: 'chip', 'data-s': String(d), text: `${d} s`, on: { click: () => call('setPathTiming', { duration: d }) } })));
+      durations.replaceChildren(...DURATIONS.map((d) => {
+        const b = h('button', { class: 'chip', 'data-s': String(d), text: `${d} s` });
+        pressable(b, { onTap: () => call('setPathTiming', { duration: d }) });
+        return b;
+      }));
       easing.replaceChildren(...st.easings.map((e) => h('option', { value: e.id, text: e.label })));
       easing.addEventListener('change', () => call('setPathTiming', { easing: easing.value }));
     }
-    const sec = st.ipad.pathDurationMs / 1000;
-    for (const c of durations.children) c.classList.toggle('on', Number(c.dataset.s) === sec);
+    const s = st.ipad.pathDurationMs / 1000;
+    for (const c of durations.children) c.classList.toggle('on', Number(c.dataset.s) === s);
     if (document.activeElement !== easing) easing.value = st.ipad.pathEasing;
-  }
-
-  function renderPaths(st) {
-    renderPathTiming(st);
-    keyed($('paths'), st.cameras, (c) => c.id, () => {
-      const big = h('button', { class: 'big' }, h('span', { class: 'fill' }), h('span', { class: 'title' }), h('span', { class: 'sub' }), h('span', { class: 'bar' }));
-      const clear = h('button', { class: 'btn subtle', text: 'Clear end' });
-      const card = h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('span', { class: 'dot' }), h('span', { class: 'name' }), h('span', { class: 'small pos' })),
-        big,
-        h('div', { class: 'row' }, h('span', { class: 'small grow end' }), clear));
-      const cam = () => card.dataset.key;
-      pressable(big, {
-        onTap: async () => {
-          const r = await call('pathPress', { camera: cam() });
-          if (r?.stage === 'saved') toast('End point saved – now move the camera to the start and press again', 'ok', 5000);
-        },
-        onHold: async () => {
-          const r = await call('pathSave', { camera: cam() });
-          if (r) toast('New end point saved', 'ok');
-        },
-      });
-      clear.addEventListener('click', () => call('pathClear', { camera: cam() }));
-      return card;
-    }, (card, c) => {
-      card.classList.toggle('off', !c.enabled);
-      card.querySelector('.dot').classList.toggle('ok', c.online);
-      setText(card.querySelector('.name'), c.name);
-      setText(card.querySelector('.pos'), c.position ? fmtPos(c.position) : 'no position');
-      const big = card.querySelector('.big');
-      const has = !!c.pathEnd;
-      const movingHere = c.moving && st.motion.running && st.motion.cameras?.includes(c.id);
-      big.classList.toggle('ready', has);
-      big.classList.toggle('empty-path', !has);
-      big.classList.toggle('moving', !!movingHere);
-      setText(big.querySelector('.title'), has ? (movingHere ? 'Moving…' : '▶ Smooth path') : '● Save end point');
-      setText(big.querySelector('.sub'), has ? 'tap: travel to the end · hold: save a new end' : 'frame the END of the move, then tap');
-      big.querySelector('.bar').style.width = movingHere ? `${Math.round(st.motion.progress * 100)}%` : '0';
-      setText(card.querySelector('.end'), has ? `End: ${fmtPos(c.pathEnd)}` : 'No end point yet');
-      card.querySelector('.btn.subtle').hidden = !has;
-    });
-  }
-
-  // ----- After Black
-  function renderAfterBlack(st) {
-    keyed($('afterblack'), st.cameras, (c) => c.id, () => {
-      const big = h('button', { class: 'big ab' }, h('span', { class: 'title' }), h('span', { class: 'sub' }));
-      const save = h('button', { class: 'btn holdbtn' }, h('span', { class: 'fill' }), h('span', { class: 'lbl' }));
-      const card = h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('span', { class: 'dot' }), h('span', { class: 'name' }), h('span', { class: 'small state' })),
-        big,
-        h('div', { class: 'meter', title: 'Picture brightness' }, h('span')),
-        h('div', { class: 'row' }, h('span', { class: 'small grow full' }), save),
-        h('div', { class: 'last' }));
-      const cam = () => card.dataset.key;
-      big.addEventListener('click', () => call('afterBlackToggle', { camera: cam() }));
-      const doSave = async () => {
-        const r = await call('afterBlackSaveFull', { camera: cam() });
-        if (r) toast('Full position saved', 'ok');
-      };
-      // a full position that already exists is only replaced by a HOLD (no accidental overwrite mid-show)
-      pressable(save, {
-        onTap: () => {
-          if (card.dataset.hasFull === '1') toast('Hold the button to replace the saved full position', 'warn');
-          else doSave();
-        },
-        onHold: doSave,
-      });
-      return card;
-    }, (card, c) => {
-      const ab = c.afterBlack || { on: false };
-      const hasFull = !!ab.full;
-      card.dataset.hasFull = hasFull ? '1' : '0';
-      card.classList.toggle('off', !c.enabled);
-      card.querySelector('.dot').classList.toggle('ok', c.online);
-      setText(card.querySelector('.name'), c.name);
-      setText(card.querySelector('.state'), ab.on ? `armed ${Math.round(ab.sinceMs / 1000)} s` : '');
-      const big = card.querySelector('.big');
-      big.classList.toggle('armed', !!ab.on);
-      big.classList.toggle('light', !!ab.on && (ab.phase === 'detecting' || ab.phase === 'framing'));
-      big.classList.toggle('nofull', !hasFull && !ab.on);
-      setText(big.querySelector('.title'), ab.on ? 'AFTER BLACK ●' : 'AFTER BLACK');
-      let sub;
-      if (ab.on) sub = `${ab.label}${ab.phase === 'framing' && ab.people ? ` ${ab.people} ${ab.people === 1 ? 'person' : 'people'}` : ''} · tap to cancel`;
-      else sub = hasFull ? 'tap during the black' : 'save the full position first';
-      setText(big.querySelector('.sub'), sub);
-      const meter = card.querySelector('.meter');
-      meter.hidden = !ab.on;
-      if (ab.on) meter.firstChild.style.width = `${Math.round(Math.min(1, (ab.brightness ?? 0) / 0.6) * 100)}%`;
-      setText(card.querySelector('.full'), hasFull ? `Full: ${fmtPos(ab.full)}` : 'No full position yet');
-      setText(card.querySelector('.lbl'), hasFull ? '📷 Save full (hold)' : '📷 Save full');
-      const last = card.querySelector('.last');
-      const l = ab.last;
-      last.className = `last ${l ? l.result : ''}`;
-      setText(last, !ab.on && l ? `Last time: ${l.text} (${new Date(l.at).toLocaleTimeString()})` : '');
-    });
   }
 
   function render(st) {
     state = st;
-    const sim = !!st.simWorld;
-    $('test').hidden = !st.testMode?.on;
-    if (sim) setText($('lights'), st.simWorld.lights ? '💡 Lights off (simulate a black)' : '💡 Lights on');
+    renderStatus(st);
     renderScenes(st);
-    renderPaths(st);
-    renderAfterBlack(st);
+    renderCams(st);
+    renderTiming(st);
   }
+  window.addEventListener('resize', () => state && layoutScenes(state.scenes.length));
 
   // keep the iPad awake while the page is open (iPadOS 16.4+)
   let wake = null;
@@ -327,6 +431,7 @@
   document.addEventListener('visibilitychange', keepAwake);
   keepAwake();
 
+  setMode(false);
   connect();
-  window.ptzIpad = { get state() { return state; }, call };
+  window.ptzIpad = { get state() { return state; }, call, get connected() { return connected; }, setMode };
 })();

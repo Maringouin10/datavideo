@@ -296,7 +296,8 @@ test('iPad page: served without the token (no data in it), every action still ne
       await res.arrayBuffer();
     }
     const html = await (await fetch(`${s.base}/ipad`)).text();
-    assert.match(html, /After Black/);
+    assert.match(html, /SETUP/);
+    assert.match(html, /STOP/);
     assert.ok(!html.includes('sekret'));
     assert.equal((await getJson(`${s.base}/api/camera/cam1/path`)).status, 401);
     assert.equal((await getJson(`${s.base}/api/camera/cam1/afterblack`)).status, 401);

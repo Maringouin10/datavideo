@@ -1,11 +1,21 @@
-# iPad mode
+# iPad mode (SHOW page)
 
-A touch control page served by PTZ Director itself: open it in Safari on an iPad (or on this computer) and press buttons, like a Stream Deck.
+A touch page served by PTZ Director itself, built for the show: the PTZ console and the vision mixer are in your hands, the iPad sits in front of you. Open it in Safari on the iPad (or on this computer).
 
-- **Scenes** – every scene, with the move's progress, and a big **STOP**.
-- **Smooth path** – one button per camera: a smooth move to an end point you set by pointing the camera.
-- **After Black** – one button per camera: during a blackout the camera goes to its full shot, and as soon as the light is back it frames everybody on stage, then switches itself off.
-- **🎛 Control** – the app's own window on the iPad: live video, joystick, zoom rocker, person tracking, scenes and *Save to scene*, all on one screen. Same page as on the computer, so it looks and works the same.
+**SHOW mode** – one screen, nothing to scroll, nothing to read twice, every button acts on the first tap, nothing is saved or overwritten:
+
+- **Scenes** – every scene as a huge tile; they share the whole area however many there are. The running scene fills with its colour and shows its progress.
+- **Per camera, three big buttons**
+  - **▶ PATH** – smooth move to the end point set in SETUP (blue while moving).
+  - **AFTER BLACK** – arm it in the black: full shot, then everybody framed when the light is back (violet and pulsing while armed; tap again = cancel).
+  - **TRACK** – follow a person (green = following, yellow = looking, red = lost; tap again = off).
+  - A dashed, grey button is not set up yet (its line says what is missing).
+- **STOP** – huge, always top right.
+- **PAS CONNECTÉ** – if the iPad loses the app, the whole screen turns red until it is back (automatic retry).
+
+**SETUP mode** – **hold ⚙ SETUP** (0.7 s; a tap does nothing, so it cannot be opened by accident). The top bar turns orange. Here: **📍 FIN PATH ICI** (save the path end where the camera is now), **📷 PLAN LARGE ICI** (After Black full shot), **✕ Effacer fin PATH**, the **TRACK framing** (current zoom / wide / medium / close), the path **duration and curve**, and **🎛 Vidéo** (the app's window: video and joystick). **✓ TERMINÉ** returns to SHOW.
+
+The page is in French (labels read in a glance); the app on the computer stays in English.
 
 ## Control page (the app's window on the iPad)
 
@@ -27,15 +37,15 @@ On a shared network, set an **access token** (Settings → API server). The addr
 
 ## Smooth path (one button per camera)
 
-1. Point the camera at the **end** of the move (joystick, scene, remote…) and **tap** its button: the end point is saved (it stays saved, also after a restart).
-2. Move the camera to the **start**.
-3. **Tap** the button: the camera travels smoothly (Smooth-to-Point: pan, tilt and zoom start and arrive together) from where it is to the end point.
+1. In SETUP: point the camera at the **end** of the move (PTZ console, joystick, scene…) and tap **📍 FIN PATH ICI**: the end point is saved (it stays saved, also after a restart).
+2. During the show: move the camera to the **start** with the console.
+3. Tap **▶ PATH**: the camera travels smoothly (Smooth-to-Point: pan, tilt and zoom start and arrive together) from where it is to the end point.
 
-Every later tap travels again from wherever the camera is. **Hold** the button (0.7 s) to save a new end point; **Clear end** forgets it. The duration (2–20 s) and the curve are chosen at the top of the page and remembered. A move that is faster than the head can physically go is lengthened automatically.
+Every later tap travels again from wherever the camera is. The duration (3–20 s) and the curve are chosen in SETUP and remembered. A move that is faster than the head can physically go is lengthened automatically.
 
 ## After Black (one button per camera)
 
-Once, before the show: frame each camera's **full shot** (the whole stage) and press **📷 Save full**. Replacing a saved full position needs a **hold**, so it cannot be overwritten by accident during the show.
+Once, before the show, in SETUP: frame each camera's **full shot** (the whole stage) and tap **📷 PLAN LARGE ICI**. Saving only exists in SETUP, so it cannot be overwritten by accident during the show.
 
 During the show:
 
