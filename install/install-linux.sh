@@ -69,8 +69,9 @@ if node_ok; then
   echo "Node $(node -v) trouvé : $(command -v node)"
 else
   echo "Installation de Node.js (LTS) dans $NODE_DIR (aucun droit administrateur nécessaire)…"
-  ver="$(curl -fsSL https://nodejs.org/dist/index.json | grep -o '"version":"v[0-9.]*"[^}]*"lts":"[A-Za-z]*"' | head -1 | grep -o 'v[0-9.]*' | head -1)"
-  [ -n "$ver" ] || ver="v22.12.0"
+  # index.tab : 1re colonne = version, 10e = nom de la LTS ("-" si ce n'est pas une LTS) ; la plus récente d'abord
+  ver="$(curl -fsSL https://nodejs.org/dist/index.tab | awk -F'\t' 'NR>1 && $10!="-" {print $1; exit}' || true)"
+  case "$ver" in v[0-9]*) ;; *) ver="v22.12.0" ;; esac
   tmp="$(mktemp -d)"
   curl -fL --progress-bar "https://nodejs.org/dist/$ver/node-$ver-linux-$NODE_ARCH.tar.xz" -o "$tmp/node.tar.xz"
   rm -rf "$NODE_DIR" && mkdir -p "$NODE_DIR"
