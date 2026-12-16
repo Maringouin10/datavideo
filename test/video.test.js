@@ -46,6 +46,11 @@ test('findFfmpeg: configured path first, then the bundled copy, then PATH', () =
   assert.equal(findFfmpeg({ resourcesPath: dir, env: { PATH: '' }, platform: 'darwin' }), fake);
   assert.equal(findFfmpeg({ configured: '/nope/ffmpeg', resourcesPath: dir, env: { PATH: '' }, platform: 'darwin' }), fake, 'missing configured path falls through');
   assert.equal(findFfmpeg({ env: { PATH: path.dirname(fake) }, platform: 'freebsd' }), fake);
+  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'ptz-src-'));
+  fs.mkdirSync(path.join(src, 'node_modules', 'ffmpeg-static'), { recursive: true });
+  const npmCopy = path.join(src, 'node_modules', 'ffmpeg-static', 'ffmpeg');
+  fs.writeFileSync(npmCopy, '#!/bin/sh\n', { mode: 0o755 });
+  assert.equal(findFfmpeg({ sourceRoot: src, env: { PATH: '' }, platform: 'linux' }), npmCopy, 'from source: the npm-installed copy');
   assert.equal(findFfmpeg({ env: { PATH: '' }, platform: 'freebsd' }), null);
 });
 
