@@ -125,6 +125,7 @@
       }
       if (msg.event === 'state') return render(msg.data);
       if (msg.event === 'notice') return toast(msg.data.text, msg.data.level === 'warn' ? 'warn' : 'info', 5000);
+      if (msg.event === 'boxes') return onBoxes(msg.data);
       const p = pending.get(msg.id);
       if (!p) return undefined;
       pending.delete(msg.id);
@@ -204,6 +205,11 @@
     const parts = [h('span', { class: 'pill ok', text: 'EN LIGNE' })];
     if (st.testMode?.on) parts.push(h('span', { class: 'pill test', text: 'TEST (simulé)' }));
     if (m.running) parts.push(h('span', { class: 'moving', text: `→ ${scene ? scene.name : 'mouvement'} ${Math.round(m.progress * 100)} %` }));
+    if (tv.peek && tv.cam) {
+      const back = h('button', { class: 'pill back', text: '📹 VIDÉO TRACK' });
+      pressable(back, { onTap: () => { tv.peek = false; render(state); } });
+      parts.push(back);
+    }
     $('status').replaceChildren(...parts);
     const lights = $('lights');
     lights.hidden = !st.simWorld;
@@ -407,8 +413,215 @@
     if (document.activeElement !== easing) easing.value = st.ipad.pathEasing;
   }
 
+  // ---------------------------------------------------------------- TRACK: live picture, touch a person
+  // While a camera tracks, its picture replaces the scenes: person boxes are drawn on it and a touch
+  // on a person locks the tracking onto them (AUTO = follow the most prominent person again).
+  // Real cameras: the picture comes from the app (/api/video/<camera>). Test mode: the simulated
+  // studio is drawn here, with the same code as the app (/app/lib/simview.js).
+  const tv = { cam: null, peek: false, key: '', boxes: {}, stream: null, streamCam: null, bitmap: null, frameAt: 0, loop: 0, sim: null, simShown: null };
+  const tvCanvas = $('tv-canvas');
+  const tvCtx = tvCanvas.getContext('2d');
+  const tvOverlay = $('tv-overlay');
+  const tvOctx = tvOverlay.getContext('2d');
+
+  function onBoxes(b) {
+    tv.boxes[b.camera] = b;
+  }
+
+  function renderTrackView(st) {
+    const tracking = st.cameras.filter((c) => c.tracking?.on).map((c) => c.id);
+    const key = tracking.join(',');
+    if (key !== tv.key) {
+      const before = new Set(tv.key ? tv.key.split(',') : []);
+      const added = tracking.filter((id) => !before.has(id));
+      if (added.length) {
+        tv.cam = added[added.length - 1]; // the camera just put in TRACK comes on screen
+        tv.peek = false;
+      } else if (!tracking.includes(tv.cam)) tv.cam = tracking[tracking.length - 1] || null;
+      tv.key = key;
+    }
+    const show = !!tv.cam && !tv.peek;
+    $('trackview').hidden = !show;
+    $('scenes').hidden = show;
+    if (!show) {
+      stopStream();
+      cancelAnimationFrame(tv.loop);
+      tv.loop = 0;
+      return;
+    }
+    const c = st.cameras.find((x) => x.id === tv.cam);
+    setText($('tv-title'), `📹 ${c.name}`);
+    const t = c.tracking;
+    setText($('tv-hint'), t.status === 'tracking' ? (t.locked ? 'suit la personne choisie · touche une autre personne pour changer' : 'touche la personne à suivre') : t.status === 'lost' ? 'perdu – touche une personne' : 'cherche… touche une personne');
+    $('tv-auto').classList.toggle('on', !t.locked);
+    // several cameras in TRACK: one chip each to choose the picture
+    const chips = $('tv-cams');
+    if (tracking.length > 1) {
+      keyed(chips, tracking, (id) => id, (id) => {
+        const b = h('button', { class: 'chip' });
+        pressable(b, { onTap: () => { tv.cam = id; tv.simShown = null; render(state); } });
+        return b;
+      }, (b, id) => {
+        setText(b, st.cameras.find((x) => x.id === id)?.name || id);
+        b.classList.toggle('on', id === tv.cam);
+      });
+    } else chips.replaceChildren();
+
+    // picture source
+    const msg = $('tv-msg');
+    if (c.simulate) {
+      stopStream();
+      msg.hidden = true;
+      if (!tv.sim) {
+        tv.sim = 'loading';
+        import('/app/lib/simview.js').then((m) => (tv.sim = m)).catch(() => (tv.sim = null));
+      }
+    } else if (st.video?.streams?.[c.id]) {
+      ensureStream(c.id);
+      const live = performance.now() - tv.frameAt < 3000;
+      msg.hidden = live;
+      if (!live) setText(msg, 'Connexion à la vidéo…');
+    } else {
+      stopStream();
+      msg.hidden = false;
+      setText(msg, 'Pas de vidéo pour cette caméra (adresse RTSP à mettre dans l\'app) – AUTO suit la personne la plus visible.');
+    }
+    if (!tv.loop) tv.loop = requestAnimationFrame(drawTrackView);
+  }
+
+  function stopStream() {
+    if (tv.stream) tv.stream.abort();
+    tv.stream = null;
+    tv.streamCam = null;
+  }
+
+  function ensureStream(id) {
+    if (tv.streamCam === id) return;
+    stopStream();
+    const ac = new AbortController();
+    tv.stream = ac;
+    tv.streamCam = id;
+    (async () => {
+      try {
+        const res = await fetch(`/api/video/${encodeURIComponent(id)}${token ? `?token=${encodeURIComponent(token)}` : ''}`, { signal: ac.signal, cache: 'no-store' });
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+        const reader = res.body.getReader();
+        let buf = new Uint8Array(0);
+        let decoding = false;
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const joined = new Uint8Array(buf.length + value.length);
+          joined.set(buf);
+          joined.set(value, buf.length);
+          buf = joined;
+          while (buf.length >= 4) {
+            const len = ((buf[0] << 24) >>> 0) + (buf[1] << 16) + (buf[2] << 8) + buf[3];
+            if (buf.length < 4 + len) break;
+            const jpeg = buf.slice(4, 4 + len);
+            buf = buf.slice(4 + len);
+            if (decoding) continue; // keep only the newest picture
+            decoding = true;
+            createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }))
+              .then((bmp) => {
+                tv.bitmap?.close?.();
+                tv.bitmap = bmp;
+                tv.frameAt = performance.now();
+              })
+              .catch(() => {})
+              .finally(() => (decoding = false));
+          }
+        }
+      } catch {
+        /* aborted, or the stream dropped */
+      }
+      if (tv.stream === ac) {
+        tv.streamCam = null; // reopened at the next state update
+        tv.stream = null;
+      }
+    })();
+  }
+
+  function drawTrackView(now) {
+    tv.loop = 0;
+    if ($('trackview').hidden || !state) return;
+    const c = state.cameras.find((x) => x.id === tv.cam);
+    if (!c) return;
+    const W = tvCanvas.width;
+    const H = tvCanvas.height;
+    if (c.simulate && tv.sim && tv.sim !== 'loading' && c.position) {
+      const L = c.limits;
+      const target = { pan: c.position.pan / c.unitsPerDegree.pan, tilt: c.position.tilt / c.unitsPerDegree.tilt, zoom: (c.position.zoom - L.zoom[0]) / (L.zoom[1] - L.zoom[0]) };
+      tv.simShown = tv.simShown || { ...target };
+      for (const k of ['pan', 'tilt', 'zoom']) tv.simShown[k] += (target[k] - tv.simShown[k]) * 0.35;
+      const w = state.simWorld;
+      const lightsOff = w?.lights === false;
+      const people = w && !lightsOff ? tv.sim.simPeopleAt(w, w.tSec + (performance.now() - simWorldAt) / 1000) : [];
+      tv.sim.drawSimView(tvCtx, W, H, tv.simShown, now / 1000, people);
+      if (lightsOff) {
+        tvCtx.fillStyle = 'rgba(0,0,0,0.93)';
+        tvCtx.fillRect(0, 0, W, H);
+      }
+    } else if (!c.simulate && tv.bitmap) {
+      tvCtx.drawImage(tv.bitmap, 0, 0, W, H);
+    } else {
+      tvCtx.fillStyle = '#000';
+      tvCtx.fillRect(0, 0, W, H);
+    }
+    drawBoxes(c.id);
+    tv.loop = requestAnimationFrame(drawTrackView);
+  }
+
+  function drawBoxes(camId) {
+    const W = tvOverlay.width;
+    const H = tvOverlay.height;
+    tvOctx.clearRect(0, 0, W, H);
+    const b = tv.boxes[camId];
+    if (!b || b.status === 'off') return;
+    for (const p of b.boxes || []) {
+      const x = p.x * W;
+      const y = p.y * H;
+      const w = p.w * W;
+      const hh = p.h * H;
+      tvOctx.lineWidth = p.target ? 6 : 3;
+      tvOctx.strokeStyle = p.target ? (p.visible ? '#22c55e' : '#f59e0b') : 'rgba(255,255,255,0.8)';
+      tvOctx.setLineDash(p.visible ? [] : [12, 10]);
+      tvOctx.strokeRect(x, y, w, hh);
+      tvOctx.setLineDash([]);
+      const label = p.target ? '● SUIT' : `#${p.id}`;
+      tvOctx.font = '800 28px -apple-system, system-ui, sans-serif';
+      const tw = tvOctx.measureText(label).width + 18;
+      tvOctx.fillStyle = p.target ? 'rgba(22,163,74,0.95)' : 'rgba(15,23,42,0.8)';
+      tvOctx.fillRect(x, Math.max(0, y - 38), tw, 36);
+      tvOctx.fillStyle = '#fff';
+      tvOctx.fillText(label, x + 9, Math.max(28, y - 10));
+    }
+  }
+
+  // touch a person: generous target for a finger, the smallest box that contains the touch wins
+  tvOverlay.addEventListener('pointerup', (e) => {
+    const b = tv.boxes[tv.cam];
+    if (!b?.boxes?.length) return toast('Personne détectée pour l\'instant', 'warn', 1800);
+    const r = tvOverlay.getBoundingClientRect();
+    const fx = (e.clientX - r.left) / r.width;
+    const fy = (e.clientY - r.top) / r.height;
+    const pad = 0.04;
+    let hit = b.boxes.filter((p) => fx >= p.x - pad && fx <= p.x + p.w + pad && fy >= p.y - pad && fy <= p.y + p.h + pad).sort((a, c) => a.w * a.h - c.w * c.h)[0];
+    if (!hit) {
+      const near = b.boxes.map((p) => ({ p, d: Math.hypot(p.x + p.w / 2 - fx, p.y + p.h / 2 - fy) })).sort((a, c) => a.d - c.d)[0];
+      if (near && near.d < 0.15) hit = near.p;
+    }
+    if (!hit) return undefined;
+    return call('lockTarget', { camera: tv.cam, id: hit.id }).then((ok) => ok && toast(`Suit #${hit.id}`, 'ok', 1200));
+  });
+  pressable($('tv-auto'), { onTap: () => tv.cam && call('lockTarget', { camera: tv.cam, id: 'auto' }).then((ok) => ok && toast('AUTO : la personne la plus visible', 'ok', 1400)) });
+  pressable($('tv-scenes'), { onTap: () => { tv.peek = true; render(state); } });
+
+  let simWorldAt = performance.now();
   function render(st) {
+    if (st.simWorld) simWorldAt = performance.now();
     state = st;
+    renderTrackView(st);
     renderStatus(st);
     renderScenes(st);
     renderCams(st);

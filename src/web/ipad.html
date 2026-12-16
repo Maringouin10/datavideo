@@ -36,6 +36,23 @@
 
     <main class="stage">
       <section class="scenes" id="scenes" aria-label="Scènes"></section>
+      <!-- while a camera is in TRACK: its live picture replaces the scenes; touch a person to follow them -->
+      <section class="trackview" id="trackview" aria-label="Vidéo du tracking" hidden>
+        <div class="tv-head">
+          <span class="tv-title" id="tv-title"></span>
+          <div class="tv-cams" id="tv-cams"></div>
+          <span class="tv-hint" id="tv-hint"></span>
+          <button id="tv-auto" class="btn tv-btn">AUTO</button>
+          <button id="tv-scenes" class="btn tv-btn">▦ Scènes</button>
+        </div>
+        <div class="tv-frame">
+          <div class="tv-box">
+            <canvas id="tv-canvas" width="960" height="540"></canvas>
+            <canvas id="tv-overlay" width="960" height="540"></canvas>
+            <div class="tv-msg" id="tv-msg" hidden></div>
+          </div>
+        </div>
+      </section>
       <section class="cams" id="cams" aria-label="Caméras"></section>
     </main>
 

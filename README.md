@@ -8,7 +8,7 @@ Multi-camera control panel for **Datavideo PTC-145T** PTZ cameras (VISCA over IP
 - **Update button** – checks a GitHub repository (latest release or the `main` branch), downloads the new version, installs it and restarts.
 - **Live video** from each camera's RTSP stream, right in its card (ffmpeg is bundled with the installers).
 - **Analog on-screen joystick** and zoom rocker per camera: the further you push, the faster it moves.
-- **iPad SHOW page**: one screen made for a live show (huge scene tiles, PATH / AFTER BLACK / TRACK per camera, huge STOP, red screen if the connection drops; saving only in a separate SETUP mode), served by the app to Safari on the iPad – and **🎛 Control**, the app's own window on the iPad (live video, joystick, zoom, tracking).
+- **iPad SHOW page**: one screen made for a live show (huge scene tiles, PATH / AFTER BLACK / TRACK per camera – in TRACK the live picture replaces the scenes, touch a person to follow them –, huge STOP, red screen if the connection drops; saving only in a separate SETUP mode), served by the app to Safari on the iPad – and **🎛 Control**, the app's own window on the iPad (live video, joystick, zoom, tracking).
 - **One camera = one screen**: with a single camera everything fits without scrolling (picture left, tools right). **📺 Video on/off** per camera and per screen.
 - **After Black**: armed during a blackout, the camera goes to its full shot and, as soon as the light is back, frames everybody on stage, then switches itself off.
 - **Test mode**: every camera is simulated, with a drawn studio view that moves like the real shot.

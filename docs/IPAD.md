@@ -9,6 +9,7 @@ A touch page served by PTZ Director itself, built for the show: the PTZ console 
   - **▶ PATH** – smooth move to the end point set in SETUP (blue while moving).
   - **AFTER BLACK** – arm it in the black: full shot, then everybody framed when the light is back (violet and pulsing while armed; tap again = cancel).
   - **TRACK** – follow a person (green = following, yellow = looking, red = lost; tap again = off).
+  - While a camera is in TRACK, **its live picture replaces the scene tiles**, with a box on each person: **touch a person** and the camera follows them (green box = followed). **AUTO** goes back to the most visible person. **▦ Scènes** shows the scenes again (the **📹 VIDÉO TRACK** button at the top brings the picture back); stopping TRACK brings the scenes back. Several cameras in TRACK: one button each to choose the picture. A real camera needs its RTSP address in the app to show a picture (without it, AUTO still works).
   - A dashed, grey button is not set up yet (its line says what is missing).
 - **STOP** – huge, always top right.
 - **PAS CONNECTÉ** – if the iPad loses the app, the whole screen turns red until it is back (automatic retry).
