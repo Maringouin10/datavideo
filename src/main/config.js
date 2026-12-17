@@ -31,6 +31,12 @@ const DEFAULTS = Object.freeze({
     speedHeadroom: 1.25, // ask for this much more speed than the path needs
     autoExtendDuration: true, // lengthen a move that is faster than the head can physically go
     finalRepeatMs: 150, // re-send the final position once, in case a UDP packet was lost
+    // 'velocity': the head is driven by SPEED (like a joystick that speeds up and slows down along the
+    // curve, corrected by the measured position), then lands exactly on the target. No stop-and-go.
+    // 'velocity-pt': pan/tilt by speed, zoom by position (if the 8 zoom speeds of a camera are too coarse).
+    // 'position': the older way – a new "go to X" every tick (some cameras brake on every new order).
+    driveMode: 'velocity',
+    velocityLeadMs: 80, // speed of the curve this far ahead: covers command delay and the head's acceleration
   },
   // Physical model of the pan/tilt head. Defaults follow the published PTC-145 specs
   // (pan 340 deg at up to 60 deg/s, tilt -30..+90 deg at up to 30 deg/s, 20x zoom).
@@ -171,6 +177,8 @@ function normalizeConfig(raw) {
   s.lookaheadMs = num(s.lookaheadMs, 150, { min: 0, max: 1000 }, warn, 'smooth.lookaheadMs');
   s.zoomLookaheadMs = num(s.zoomLookaheadMs, 60, { min: 0, max: 1000 }, warn, 'smooth.zoomLookaheadMs');
   s.speedHeadroom = num(s.speedHeadroom, 1.25, { min: 1, max: 4 }, warn, 'smooth.speedHeadroom');
+  s.driveMode = ['velocity', 'velocity-pt', 'position'].includes(s.driveMode) ? s.driveMode : 'velocity';
+  s.velocityLeadMs = num(s.velocityLeadMs, 80, { min: 0, max: 500 }, warn, 'smooth.velocityLeadMs');
   s.finalRepeatMs = num(s.finalRepeatMs, 150, { min: 0, max: 2000 }, warn, 'smooth.finalRepeatMs');
   s.autoExtendDuration = s.autoExtendDuration !== false;
   if (!EASINGS[s.defaultEasing]) {

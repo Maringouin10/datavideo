@@ -17,7 +17,22 @@ Every axis uses the same `s(t)`, so they all start at `t = 0`, accelerate and de
 
 ## Driving a real head along the path
 
-The camera cannot be handed a curve, so the engine steers it `tickHz` times per second (default 20) per camera (`src/main/motion/engine.js`):
+The camera cannot be handed a curve, so the engine steers it `tickHz` times per second (default 20) per camera (`src/main/motion/engine.js`). There are three ways to do it – `smooth.driveMode`, also in Settings → Smooth-to-Point:
+
+### Speed mode (`velocity`, the default since 1.10)
+
+Each tick every axis gets a **speed**, not a position: VISCA *Pan-tiltDrive* (direction + speed index) and *Zoom variable* (direction + speed 0–7). The camera holds that speed until the next value, so it never brakes between ticks – the cause of the jerks ("à-coups") seen with the position mode on real heads, which re-plan and often slow down on every new "go to".
+
+- **Feed-forward:** the speed of the curve `velocityLeadMs` (80 ms) from now, which covers the command delay and the head's acceleration.
+- **Feedback:** the measured lag (≈10 position readings per second) is closed over ~0.35 s, plus an integral that learns a steady lag (the camera's real speeds differing from the speed model).
+- **No overshoot:** the speed is capped so the remaining distance still takes at least 0.3 s – the head never passes the target and comes back. An axis never reverses during the curve.
+- **Hysteresis:** once an axis rolls, its slowest speed is kept down to a fifth of it, so the head glides instead of stop-start at the slow ends of the curve.
+- **Dead-man:** a speed order is a standing order. Without a new value within 0.5 s (frozen app) the camera stops by itself.
+- **Landing** as below: the last millimetres are an exact closed-loop "go to".
+
+Limits: VISCA has 24 pan / 20 tilt speeds and only **8 zoom speeds**, so the speed changes in small steps; at the slow ends the zoom may finish up to ~0.2 s before pan and tilt. If a camera's zoom looks better by position, use `velocity-pt` (pan/tilt by speed, zoom by position).
+
+### Position mode (`position`, the older way)
 
 1. **Look ahead.** Command the position the path will reach `lookaheadMs` (150 ms) from now. The target is always slightly ahead, so the head never slows down between updates and the motion stays continuous instead of becoming a staircase.
 2. **Per-axis speed.** For pan and tilt, pick the VISCA speed index that matches the speed the curve needs *right now* on that axis. On a diagonal move pan and tilt get different indexes, which is what keeps them in step. Speeds are rounded up and multiplied by `speedHeadroom` (1.25).
@@ -45,6 +60,8 @@ The automated tests (`test/smooth.test.js`) assert these properties on every run
 
 | Symptom | Try |
 |---|---|
+| Path jerks (à-coups) | `smooth.driveMode: "velocity"` (default). Zoom stepping: `"velocity-pt"` |
+| Speed mode: heads lag a bit at the end | raise `smooth.velocityLeadMs` (e.g. 150) |
 | Log shows "command buffer full" | lower `smooth.tickHz` (e.g. 10) and raise `smooth.lookaheadMs` (e.g. 250) |
 | Motion slightly stepped at very slow speeds | raise `smooth.lookaheadMs` |
 | Heads lag behind and land late | raise `smooth.speedHeadroom` (1.5), or lower `motion.speedExponent` |

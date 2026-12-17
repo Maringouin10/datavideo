@@ -338,13 +338,20 @@ export function openSettings(app, startTab = 'Cameras') {
     lookaheadMs: h('input', { class: 'input', type: 'number', min: '0', max: '1000', value: sm.lookaheadMs }),
     speedHeadroom: h('input', { class: 'input', type: 'number', step: '0.05', min: '1', max: '4', value: sm.speedHeadroom }),
     autoExtendDuration: h('input', { type: 'checkbox', checked: sm.autoExtendDuration }),
+    driveMode: h('select', { class: 'input' },
+      ...[
+        ['velocity', 'Speed – pan, tilt and zoom (smoothest, recommended)'],
+        ['velocity-pt', 'Speed for pan / tilt, zoom by position'],
+        ['position', 'Position – a new “go to” every tick (older way)'],
+      ].map(([v, label]) => h('option', { value: v, text: label, selected: (sm.driveMode || 'velocity') === v }))),
   };
   pages['Smooth-to-Point'] = h('div', { class: 'grid2' },
+    h('label', { class: 'field' }, h('span', { text: 'How the cameras are driven along the path' }), mot.driveMode),
     h('label', { class: 'field' }, h('span', { text: 'Updates per second sent to each camera (tickHz)' }), mot.tickHz),
     h('label', { class: 'field' }, h('span', { text: 'Look-ahead on the path, ms' }), mot.lookaheadMs),
     h('label', { class: 'field' }, h('span', { text: 'Speed headroom (×)' }), mot.speedHeadroom),
     h('label', { class: 'inline' }, mot.autoExtendDuration, 'Lengthen moves the heads cannot physically follow'),
-    h('p', { class: 'note', text: 'Defaults suit most networks. If the log shows “command buffer full”, lower the update rate.' }));
+    h('p', { class: 'note', text: 'Speed mode drives each head like a joystick that speeds up and slows down along the curve, then lands exactly on the target – no braking between updates. If a camera still jerks, try the other modes. Look-ahead and headroom only apply to the position mode. If the log shows “command buffer full”, lower the update rate.' }));
 
   // ---- person tracking ----
   const tkCfg = raw.tracking;
@@ -427,7 +434,7 @@ export function openSettings(app, startTab = 'Cameras') {
           const b = await call('updateSettings', {
             server: { enabled: srv.enabled.checked, host: srv.host.value, port: num(srv.port.value), token: srv.token.value },
             update: { repo: upd.repo.value.trim(), channel: upd.channel.value, branch: upd.branch.value.trim(), token: upd.token.value },
-            smooth: { tickHz: num(mot.tickHz.value), lookaheadMs: num(mot.lookaheadMs.value), speedHeadroom: num(mot.speedHeadroom.value), autoExtendDuration: mot.autoExtendDuration.checked },
+            smooth: { driveMode: mot.driveMode.value, tickHz: num(mot.tickHz.value), lookaheadMs: num(mot.lookaheadMs.value), speedHeadroom: num(mot.speedHeadroom.value), autoExtendDuration: mot.autoExtendDuration.checked },
             tracking: {
               enabled: trk.enabled.checked, model: trk.model.value, detectFps: num(trk.detectFps.value), minScore: num(trk.minScore.value),
               responseSeconds: num(trk.responseSeconds.value), maxPanDegPerSec: num(trk.maxPanDegPerSec.value), deadbandPct: num(trk.deadbandPct.value),

@@ -34,6 +34,22 @@ const FEEDBACK_INTERVAL_MS = 100;
 /** Lag is corrected over this time constant: big enough to stay stable with ~100-300 ms old readings. */
 const LAG_TAU_S = 0.4;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+/** Velocity drive: the gap to the curve is closed over this time constant. */
+const VELOCITY_TAU_S = 0.35;
+/** ... and a steady lag (speed model off) is removed by an integral over this time. */
+const VELOCITY_TI_S = 1.2;
+/** Speed cap near the end: the remaining distance must take at least this long. */
+const VELOCITY_STOP_S = 0.3;
+
+/**
+ * VISCA variable zoom has 8 speeds (0..7); speed s is modelled as max * (s + 1) / 8.
+ * Returns the nearest level, or -1 when even the slowest one is far too fast (zoom waits).
+ */
+function zoomLevelFor(unitsPerSec, maxUnitsPerSec, minFraction = 0.5) {
+  const step = maxUnitsPerSec / 8;
+  if (!(unitsPerSec > 0) || unitsPerSec < step * minFraction) return -1;
+  return clamp(Math.round(unitsPerSec / step) - 1, 0, 7);
+}
 
 class MotionEngine extends EventEmitter {
   /**
@@ -314,6 +330,10 @@ class MotionEngine extends EventEmitter {
     const { camera, trajectory: tr } = move;
     const T = tr.durationMs;
 
+    if (t < T && settings.driveMode !== 'position') {
+      this._tickVelocity(move, t, settings);
+      return;
+    }
     if (t < T) {
       const tAhead = Math.min(T, t + settings.lookaheadMs);
       const dt = Math.max(0.001, (tAhead - t) / 1000);
@@ -350,19 +370,7 @@ class MotionEngine extends EventEmitter {
         move.lastIndex = index;
         this._sendPanTilt(move, ahead, index);
       }
-      if (tr.axes.includes('zoom')) {
-        // VISCA zoom-direct has no speed parameter, so the zoom is steered by WHERE we aim it:
-        // a short look-ahead (the motor reacts faster than the head), pushed further ahead by
-        // the lag the camera last reported – never past the final target.
-        let zoom = tr.at(Math.min(T, t + settings.zoomLookaheadMs)).zoom;
-        if (fresh) {
-          const dir = Math.sign(tr.end.zoom - tr.start.zoom);
-          const lag = (tr.at(camera.positionAt - move.run.t0).zoom - camera.position.zoom) * dir;
-          zoom += dir * Math.max(0, lag);
-          zoom = dir > 0 ? Math.min(zoom, tr.end.zoom) : Math.max(zoom, tr.end.zoom);
-        }
-        this._sendZoom(move, { zoom });
-      }
+      if (tr.axes.includes('zoom')) this._pursueZoom(move, t, settings, fresh);
       return;
     }
 
@@ -371,6 +379,97 @@ class MotionEngine extends EventEmitter {
       move.landing = true;
       this._land(move);
     }
+  }
+
+  /**
+   * VISCA zoom-direct has no speed parameter, so the zoom is steered by WHERE we aim it:
+   * a short look-ahead (the motor reacts faster than the head), pushed further ahead by
+   * the lag the camera last reported – never past the final target.
+   */
+  _pursueZoom(move, t, settings, fresh) {
+    const { camera, trajectory: tr } = move;
+    let zoom = tr.at(Math.min(tr.durationMs, t + settings.zoomLookaheadMs)).zoom;
+    if (fresh) {
+      const dir = Math.sign(tr.end.zoom - tr.start.zoom);
+      const lag = (tr.at(camera.positionAt - move.run.t0).zoom - camera.position.zoom) * dir;
+      zoom += dir * Math.max(0, lag);
+      zoom = dir > 0 ? Math.min(zoom, tr.end.zoom) : Math.max(zoom, tr.end.zoom);
+    }
+    this._sendZoom(move, { zoom });
+  }
+
+  /**
+   * Velocity drive (smooth.driveMode 'velocity', the default; 'velocity-pt' = pan/tilt only, zoom by position): each tick, every axis gets the SPEED
+   * the curve has a moment from now (feed-forward), corrected by how far the head really is behind
+   * or ahead of the curve (feedback, from the ~10 position readings per second). The camera receives
+   * a standing speed order (VISCA drive / variable zoom) that only changes value: it never brakes
+   * between ticks, which is what made the position mode stutter on real heads. An axis never
+   * reverses during the curve (it waits instead); the landing then puts it exactly on target.
+   */
+  _tickVelocity(move, t, settings) {
+    const { camera, trajectory: tr } = move;
+    const T = tr.durationMs;
+    const now = performance.now();
+    if (now - move.lastInquiry >= FEEDBACK_INTERVAL_MS) {
+      move.lastInquiry = now;
+      camera.inquirePosition(250).catch(() => {});
+    }
+    const fresh = camera.position && camera.positionAt > move.run.t0 && now - camera.positionAt < 400;
+    // path speed (units/s) at t + lead, by a small central difference
+    const tv = Math.min(T, t + settings.velocityLeadMs);
+    const h = 20;
+    const a0 = tr.at(Math.max(0, tv - h));
+    const a1 = tr.at(Math.min(T, tv + h));
+    const span = (Math.min(T, tv + h) - Math.max(0, tv - h)) / 1000 || 0.001;
+    // feedback = proportional (lag closed over VELOCITY_TAU_S) + integral (a steady lag means the
+    // camera's real speeds differ from the speed model: the integral learns that difference)
+    const dtS = move.lastVelTick ? Math.min(0.2, (now - move.lastVelTick) / 1000) : 0;
+    move.lastVelTick = now;
+    move.lagSum = move.lagSum || {};
+    const want = (a) => {
+      const dir = Math.sign(tr.end[a] - tr.start[a]);
+      let v = Math.abs(a1[a] - a0[a]) / span;
+      if (fresh) {
+        const lag = (tr.at(camera.positionAt - move.run.t0)[a] - camera.position[a]) * dir;
+        const travel = Math.abs(tr.end[a] - tr.start[a]);
+        move.lagSum[a] = clamp((move.lagSum[a] || 0) + lag * dtS, -travel, travel);
+        v += lag / VELOCITY_TAU_S + move.lagSum[a] / (VELOCITY_TAU_S * VELOCITY_TI_S);
+        // never faster than what still stops ON the target: no overshoot, no bounce back at the end
+        const pose = camera.poseNow?.();
+        const at = pose && Number.isFinite(pose[a]) ? pose[a] : camera.position[a];
+        v = Math.min(v, Math.max(0, (tr.end[a] - at) * dir) / VELOCITY_STOP_S);
+      }
+      return { dir, v: Math.max(0, v) };
+    };
+
+    const d = { panDir: 0, panSpeed: 1, tiltDir: 0, tiltSpeed: 1 };
+    for (const a of ['pan', 'tilt']) {
+      if (!tr.axes.includes(a)) continue;
+      const { dir, v } = want(a);
+      const model = camera.speed[a];
+      // same hysteresis as the zoom: once rolling, the slowest speed is kept down to a fifth of it
+      let idx = model.indexNearest(v);
+      if (idx === 0 && move.rolling?.[a] && v >= model.unitsPerSec(1) * 0.2) idx = 1;
+      move.rolling = { ...move.rolling, [a]: idx > 0 };
+      if (idx > 0) {
+        d[`${a}Dir`] = dir; // VISCA drive: +1 = towards bigger pan / tilt values (right / up)
+        d[`${a}Speed`] = idx;
+      }
+    }
+    if (tr.axes.includes('zoom') && settings.driveMode === 'velocity-pt') {
+      this._pursueZoom(move, t, settings, fresh);
+    } else if (tr.axes.includes('zoom')) {
+      const { dir, v } = want('zoom');
+      // Hysteresis: the zoom starts once the slowest speed fits (half of it), then keeps at least that
+      // speed down to a fifth of it, so it glides instead of stopping and restarting on each tick.
+      const level = zoomLevelFor(v, camera.zoomMaxUnitsPerSec, move.zoomRolling ? 0.2 : 0.5);
+      move.zoomRolling = level >= 0;
+      d.zoomDir = level < 0 ? 0 : dir;
+      d.zoomSpeed = Math.max(0, level);
+    }
+    move.lastIndex = { pan: Math.max(1, d.panSpeed), tilt: Math.max(1, d.tiltSpeed) };
+    // dead-man: a frozen app stops the camera within half a second
+    camera.drive(d, { ttlMs: 500, tag: 'smooth' });
   }
 
   /**
@@ -470,4 +569,4 @@ class MotionEngine extends EventEmitter {
   }
 }
 
-module.exports = { MotionEngine };
+module.exports = { MotionEngine, zoomLevelFor };

@@ -328,6 +328,16 @@ class Camera extends EventEmitter {
    */
   moveAbsolute({ pan, tilt, zoom, panSpeed = 1, tiltSpeed = 1 }) {
     const address = this.config.viscaAddress;
+    // a pan/tilt "go to" replaces any standing speed order: its dead-man must not stop this move later
+    // (a zoom-only "go to" leaves a running pan/tilt drive and its dead-man alone)
+    if ((pan !== undefined || tilt !== undefined) && (this.trackKey || this.jogging)) {
+      clearTimeout(this.jogTimer);
+      this.jogging = false;
+      this.lastJogKey = null;
+      this.trackKey = null;
+      this.drivePt = null;
+      this.driveZ = null;
+    }
     const { limits } = this.config;
     const clamp = (v, [lo, hi]) => Math.min(hi, Math.max(lo, Math.round(v)));
     const target = { ...(this.commanded || this.position || {}) };
@@ -353,6 +363,8 @@ class Camera extends EventEmitter {
     this.jogging = false;
     this.lastJogKey = null;
     this.trackKey = null;
+    this.drivePt = null;
+    this.driveZ = null;
     this.send(V.panTiltStop(address), 'stop');
     this.send(V.zoomVariable({ address, direction: 0 }), 'zoom stop');
     this.commanded = null;
@@ -411,22 +423,35 @@ class Camera extends EventEmitter {
    * @param {{panDegPerSec:number,tiltDegPerSec:number,zoomDir:number,zoomLevel:number}} v
    */
   trackDrive(v, { ttlMs = 900 } = {}) {
-    const address = this.config.viscaAddress;
     const m = this.config.motion;
-    const d = velocityToDrive(v, this.speed, { pan: m.panUnitsPerDegree, tilt: m.tiltUnitsPerDegree });
+    this.drive(velocityToDrive(v, this.speed, { pan: m.panUnitsPerDegree, tilt: m.tiltUnitsPerDegree }), { ttlMs, tag: 'track' });
+  }
+
+  /**
+   * Standing speed order (VISCA drive): pan/tilt direction + speed index, zoom direction + speed 0..7.
+   * Only changes are sent (plus a refresh every 400 ms). Dead-man: without a new call within
+   * `ttlMs` the camera stops by itself. `zoomDir: undefined` leaves the zoom alone.
+   * @param {{panDir:number,panSpeed:number,tiltDir:number,tiltSpeed:number,zoomDir?:number,zoomSpeed?:number}} d
+   */
+  drive(d, { ttlMs = 900, tag = 'drive' } = {}) {
+    const address = this.config.viscaAddress;
     const key = JSON.stringify(d);
     const now = performance.now();
-    // only send changes, plus a refresh every 400 ms (a drive command is a standing order for the camera)
     if (key !== this.trackKey || now - this.trackSentAt > 400) {
-      this.send(V.panTiltDrive({ address, panSpeed: d.panSpeed, tiltSpeed: d.tiltSpeed, panDir: d.panDir, tiltDir: d.tiltDir }), 'track');
-      this.send(V.zoomVariable({ address, direction: d.zoomDir, speed: d.zoomSpeed }), 'track zoom');
+      const pt = JSON.stringify([d.panDir, d.panSpeed, d.tiltDir, d.tiltSpeed]);
+      const z = JSON.stringify([d.zoomDir, d.zoomSpeed]);
+      const refresh = now - this.trackSentAt > 400;
+      if (refresh || pt !== this.drivePt) this.send(V.panTiltDrive({ address, panSpeed: d.panSpeed, tiltSpeed: d.tiltSpeed, panDir: d.panDir, tiltDir: d.tiltDir }), tag);
+      if (d.zoomDir !== undefined && (refresh || z !== this.driveZ)) this.send(V.zoomVariable({ address, direction: d.zoomDir, speed: d.zoomSpeed }), `${tag} zoom`);
+      this.drivePt = pt;
+      this.driveZ = z;
       this.trackKey = key;
       this.trackSentAt = now;
     }
     this.commanded = null;
     clearTimeout(this.jogTimer);
     this.jogTimer = setTimeout(() => {
-      this.log.warn('tracking dead-man timeout: stopping');
+      this.log.warn(`${tag} dead-man timeout: stopping`);
       this.trackKey = null;
       this.stopMotion();
     }, ttlMs);
