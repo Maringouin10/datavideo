@@ -411,7 +411,7 @@ export function openSettings(app, startTab = 'Cameras') {
     onClose: () => stopWatching?.(),
     body,
     actions: [
-      { label: 'Show config.json', onClick: () => call('openConfigFolder'), keepOpen: true },
+      ...(window.ptz.web ? [] : [{ label: 'Show config.json', onClick: () => call('openConfigFolder'), keepOpen: true }]),
       { label: 'Reload from disk', onClick: async () => { const r = await call('reloadConfig'); if (r) toast(r.warnings.length ? `Reloaded with ${r.warnings.length} warning(s) – see Log` : 'config.json reloaded', r.warnings.length ? 'warn' : 'ok'); } },
       { spacer: true },
       { label: 'Cancel' },

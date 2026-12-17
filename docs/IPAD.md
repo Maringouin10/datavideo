@@ -14,7 +14,7 @@ A touch page served by PTZ Director itself, built for the show: the PTZ console 
 - **STOP** – huge, always top right.
 - **PAS CONNECTÉ** – if the iPad loses the app, the whole screen turns red until it is back (automatic retry).
 
-**SETUP mode** – **hold ⚙ SETUP** (0.7 s; a tap does nothing, so it cannot be opened by accident). The top bar turns orange. Here: **📍 FIN PATH ICI** (save the path end where the camera is now), **📷 PLAN LARGE ICI** (After Black full shot), **✕ Effacer fin PATH**, the **TRACK framing** (current zoom / wide / medium / close), the path **duration and curve**, and **🎛 Vidéo** (the app's window: video and joystick). **✓ TERMINÉ** returns to SHOW.
+**SETUP mode** – **hold ⚙ SETUP** (0.7 s; a tap does nothing, so it cannot be opened by accident). The top bar turns orange. Here: **📍 FIN PATH ICI** (save the path end where the camera is now), **📷 PLAN LARGE ICI** (After Black full shot), **✕ Effacer fin PATH**, the **TRACK framing** (current zoom / wide / medium / close), the path **duration and curve**, and, in the strip under the top bar, **🎛 Vidéo & joystick** (the app's window: video and joystick) and – on a headless server (`server.remoteSettings`) – **⚙ Réglages complets** (every setting: cameras, IP, RTSP, tracking, updates). **✓ TERMINÉ** returns to SHOW.
 
 The page is in French (labels read in a glance); the app on the computer stays in English.
 

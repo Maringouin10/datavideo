@@ -40,8 +40,11 @@ Installs into `~/.local/share/ptz-director/app`. Starts from the application men
 
 **Ubuntu Server (no screen)** – the same command. The installer sees there is no desktop (or force it with `PTZ_SERVER=1`) and then:
 - runs the app on a virtual screen (Xvfb) as the systemd service `ptz-director`: it starts at boot and restarts by itself (also after an in-app update);
-- makes the API listen on the network (`server.host` `0.0.0.0`) with an access token (`server.token`), and opens ports 9000 and 5900 if `ufw` is on;
-- prints the links at the end: **iPad** `http://<server>:9000/ipad?token=…`, the control window `http://<server>:9000/app/?token=…`, and the app's own window (Settings: camera IPs, RTSP, detector) over **screen sharing**, e.g. on a Mac: Finder → Go → Connect to Server… `vnc://<server>:5900` with the password in `~/.local/share/ptz-director/vnc-password.txt`.
+- makes the API listen on the network (`server.host` `0.0.0.0`) **without a token** (meant for a closed network / VLAN; run the installer with `PTZ_TOKEN=1` to require one) and opens ports 9000 and 5900 if `ufw` is on;
+- turns on `server.remoteSettings`: the browser version of the app gets **every setting** (cameras, IP, RTSP, tracking, detector, updates, test mode) – the iPad is the server's only screen. On the iPad: hold **⚙ SETUP** → **⚙ Réglages complets**. Only the update source (`update.repo`, `update.token`) stays editable in config.json alone;
+- prints the links at the end: **iPad** `http://<server>:9000/ipad`, the full app `http://<server>:9000/app/`, and as a fallback the app's window over **screen sharing** (Mac: Finder → Go → Connect to Server… `vnc://<server>:5900`, password in `~/.local/share/ptz-director/vnc-password.txt`).
+
+Without a token, browser pages from other web sites still cannot use the WebSocket (same-origin check).
 
 Status and log: `sudo systemctl status ptz-director`, `journalctl -u ptz-director -f`. Give the server a fixed IP (or a DHCP reservation) so the iPad link keeps working.
 

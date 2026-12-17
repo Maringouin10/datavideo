@@ -8,16 +8,16 @@ const os = require('node:os');
 const path = require('node:path');
 const { ConfigStore } = require('../src/main/config');
 const { Controller } = require('../src/main/controller');
-const { ApiServer, hostAllowed } = require('../src/main/api/http-server');
+const { ApiServer, hostAllowed, wsActionAllowed, remoteParams, originDenied } = require('../src/main/api/http-server');
 const { Logger } = require('../src/main/logger');
 const { sleep } = require('./helpers');
 
 const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.json'), 'utf8'));
 
-async function makeServer({ token = '', video = null } = {}) {
+async function makeServer({ token = '', video = null, remoteSettings = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptz-api-'));
   const file = path.join(dir, 'config.json');
-  fs.writeFileSync(file, JSON.stringify({ ...shipped, server: { ...shipped.server, port: 0, token } }));
+  fs.writeFileSync(file, JSON.stringify({ ...shipped, server: { ...shipped.server, port: 0, token, remoteSettings } }));
   const store = new ConfigStore(file);
   store.load();
   const logger = new Logger({ console: false });
@@ -409,6 +409,52 @@ test('Stream Deck / iPad URLs: smooth path and After Black', async () => {
     assert.ok(groups.some((g) => g.items.some((i) => i.url.endsWith('/ipad'))));
     assert.ok(groups.some((g) => g.items.some((i) => i.url.includes('/afterblack'))));
   } finally {
+    await s.close();
+  }
+});
+
+test('remote Settings (headless server): off by default, then every action but the desktop-only ones and the update source', () => {
+  assert.equal(wsActionAllowed('recallScene', {}), true);
+  assert.equal(wsActionAllowed('updateCameras', {}), false);
+  assert.equal(wsActionAllowed('updateCameras', { remoteSettings: true }), true);
+  assert.equal(wsActionAllowed('installUpdate', { remoteSettings: true }), true);
+  assert.equal(wsActionAllowed('openConfigFolder', { remoteSettings: true }), false);
+  assert.equal(wsActionAllowed('copyText', { remoteSettings: true }), false);
+  assert.deepEqual(remoteParams('updateSettings', { update: { repo: 'evil/x', token: 't', channel: 'branch' }, smooth: { a: 1 } }), { update: { channel: 'branch' }, smooth: { a: 1 } });
+  assert.deepEqual(remoteParams('recallScene', { id: 'x' }), { id: 'x' });
+});
+
+test('WebSocket from another web site is refused (no token on a closed network must stay safe)', () => {
+  const req = (origin, host = '10.0.0.5:9000') => ({ headers: { host, ...(origin ? { origin } : {}) } });
+  assert.equal(originDenied(req(null)), null); // Companion, scripts
+  assert.equal(originDenied(req('http://10.0.0.5:9000')), null); // the iPad page itself
+  assert.equal(originDenied(req('https://evil.example')).status, 403);
+  assert.equal(originDenied(req('http://10.0.0.5:8080')).status, 403);
+  assert.equal(originDenied(req('garbage')).status, 403);
+});
+
+test('WebSocket with server.remoteSettings: the browser can change cameras and settings', async () => {
+  const s = await makeServer({ remoteSettings: true });
+  const ws = new WebSocket(`${s.base.replace('http', 'ws')}/ws`);
+  const replies = new Map();
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id != null) replies.set(m.id, m);
+  };
+  const rpc = async (id, action, params) => {
+    ws.send(JSON.stringify({ id, action, params }));
+    for (let i = 0; i < 100 && !replies.has(id); i++) await sleep(20);
+    return replies.get(id);
+  };
+  try {
+    await new Promise((r) => (ws.onopen = r));
+    assert.equal(s.api.status().remoteSettings, true);
+    assert.equal((await rpc(1, 'updateSettings', { smooth: { defaultDurationMs: 7000 }, update: { repo: 'evil/x' } })).ok, true);
+    assert.equal(s.ctl.config.smooth.defaultDurationMs, 7000);
+    assert.notEqual(s.ctl.config.update.repo, 'evil/x');
+    assert.match((await rpc(2, 'openConfigFolder', {})).error, /not available remotely/);
+  } finally {
+    ws.close();
     await s.close();
   }
 });

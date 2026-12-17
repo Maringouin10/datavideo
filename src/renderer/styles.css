@@ -383,7 +383,8 @@ label.inline { display: inline-flex; align-items: center; gap: 7px; color: var(-
 }
 
 /* ---------- in a browser (iPad): see app.js / src/web/app-shim.js ---------- */
-body.web .local-only { display: none !important; }
+body.web:not(.remote-settings) .local-only { display: none !important; }
+body.web .desktop-only { display: none !important; }
 html.ptz-offline body.web .layout { opacity: 0.45; pointer-events: none; }
 body.web { -webkit-user-select: none; -webkit-touch-callout: none; overscroll-behavior: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 body.web .btn, body.web .scene, body.web .tab { touch-action: manipulation; }

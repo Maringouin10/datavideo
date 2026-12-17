@@ -21,7 +21,7 @@ const { PROTOCOLS } = require('./visca/transport');
 const { EASINGS, DEFAULT_EASING } = require('./motion/easing');
 
 const DEFAULTS = Object.freeze({
-  server: { enabled: true, host: '127.0.0.1', port: 9000, token: '', allowedHosts: [] },
+  server: { enabled: true, host: '127.0.0.1', port: 9000, token: '', allowedHosts: [], remoteSettings: false },
   smooth: {
     defaultDurationMs: 4000,
     defaultEasing: DEFAULT_EASING,
@@ -161,6 +161,8 @@ function normalizeConfig(raw) {
   cfg.server.token = String(cfg.server.token || '');
   cfg.server.allowedHosts = Array.isArray(cfg.server.allowedHosts) ? cfg.server.allowedHosts.map(String) : [];
   cfg.server.enabled = cfg.server.enabled !== false;
+  // true: the browser version of the app (/app/) gets the full Settings too (headless server: the only screen)
+  cfg.server.remoteSettings = cfg.server.remoteSettings === true;
 
   // ---- smooth
   const s = cfg.smooth;

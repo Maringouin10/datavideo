@@ -15,7 +15,9 @@
  *   - Host header check against DNS-rebinding (a web page in a browser cannot drive the
  *     cameras through a hostname that points at this machine)
  *   - no CORS headers: other web pages cannot read the responses
- *   - settings / update actions are not reachable remotely (routes.REMOTE_ACTIONS)
+ *   - settings / update actions are not reachable remotely (routes.REMOTE_ACTIONS), unless
+ *     server.remoteSettings is on (headless server): then the WebSocket accepts every action except
+ *     the desktop-only ones, and the update source (update.repo / update.token) stays local-only
  */
 
 const http = require('node:http');
@@ -97,6 +99,37 @@ function tokenMatches(given, expected) {
 }
 
 /** Hosts we accept in the Host header: IP literals, localhost, *.local, and anything configured. */
+/** Actions only the computer itself can do (they act on its screen / files). */
+const DESKTOP_ONLY = new Set(['openConfigFolder', 'openIpadWindow', 'copyText', 'openExternal', 'getEndpoints', 'getIpadLinks']);
+
+function wsActionAllowed(action, serverCfg) {
+  if (REMOTE_ACTIONS.has(action)) return true;
+  return !!serverCfg.remoteSettings && typeof action === 'string' && !DESKTOP_ONLY.has(action);
+}
+
+/** Remote Settings may not change where updates come from (that would be running someone else's code). */
+function remoteParams(action, params) {
+  if (action !== 'updateSettings' || !params || typeof params.update !== 'object' || !params.update) return params;
+  const { repo, token, ...update } = params.update; // eslint-disable-line no-unused-vars
+  return { ...params, update };
+}
+
+/**
+ * WebSocket from a browser: only pages served by this server (same origin). Browsers always send
+ * Origin on a WebSocket, so a web page from elsewhere cannot drive the cameras, token or not.
+ * Clients that are not browsers (Companion, scripts) send no Origin and are not affected.
+ */
+function originDenied(req) {
+  const origin = req.headers.origin;
+  if (!origin) return null;
+  try {
+    if (new URL(origin).host.toLowerCase() === String(req.headers.host || '').toLowerCase()) return null;
+  } catch {
+    /* fall through */
+  }
+  return { status: 403, text: 'Forbidden (WebSocket from another site)' };
+}
+
 function hostAllowed(hostHeader, allowed) {
   if (!hostHeader) return false;
   let host = hostHeader.trim().toLowerCase();
@@ -142,6 +175,7 @@ class ApiServer {
       // (without the token: the app adds it locally, see ipadLinks())
       ipadUrls: this.listening ? (host === '0.0.0.0' || host === '::' ? lanAddresses() : [shownHost]).map((ip) => `http://${ip}:${this.listening.port}/ipad`) : [],
       tokenRequired: !!cfg.token,
+      remoteSettings: !!cfg.remoteSettings,
       clients: this.ws ? this.ws.clients.size : 0,
       requests: this.requests,
       error: this.error,
@@ -168,7 +202,7 @@ class ApiServer {
     const cfg = this.getConfig().server;
     if (!cfg.enabled) return this.status();
     const server = http.createServer((req, res) => this._handle(req, res));
-    this.ws = new WsServer(server, { path: '/ws', accept: (req, url) => this._authorize(req, url) });
+    this.ws = new WsServer(server, { path: '/ws', accept: (req, url) => this._authorize(req, url) || originDenied(req) });
     this.ws.on('connection', (client) => this._onWsClient(client));
     try {
       await new Promise((resolve, reject) => {
@@ -327,9 +361,9 @@ class ApiServer {
         return client.send(JSON.stringify({ ok: false, error: 'invalid JSON' }));
       }
       const reply = (o) => client.send(JSON.stringify({ id: msg.id ?? null, ...o }));
-      if (!REMOTE_ACTIONS.has(msg.action)) return reply({ ok: false, error: `action "${msg.action}" is not available remotely` });
+      if (!wsActionAllowed(msg.action, this.getConfig().server)) return reply({ ok: false, error: `action "${msg.action}" is not available remotely` });
       try {
-        return reply({ ok: true, result: await this.controller.dispatch(msg.action, msg.params || {}) });
+        return reply({ ok: true, result: await this.controller.dispatch(msg.action, remoteParams(msg.action, msg.params || {})) });
       } catch (e) {
         return reply({ ok: false, error: e.message });
       }
@@ -372,4 +406,4 @@ function readJson(req) {
   });
 }
 
-module.exports = { ApiServer, hostAllowed, tokenMatches, lanAddresses, appFile, appPage, videoPacket };
+module.exports = { ApiServer, hostAllowed, tokenMatches, lanAddresses, appFile, appPage, videoPacket, wsActionAllowed, remoteParams, originDenied };

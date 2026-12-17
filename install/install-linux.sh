@@ -13,8 +13,8 @@
 #
 # Ubuntu Server (sans écran) : détecté tout seul, ou forcé avec PTZ_SERVER=1. L'application tourne alors
 # sur un écran virtuel (Xvfb) comme service systemd (démarre au boot, redémarre si elle plante) ; on la
-# pilote depuis l'iPad (http://<serveur>:9000/ipad?token=…) et on voit sa fenêtre (réglages) depuis un Mac
-# avec Partage d'écran (vnc://<serveur>:5900). Le script affiche les adresses et mots de passe à la fin.
+# pilote depuis l'iPad (http://<serveur>:9000/ipad), réglages complets compris (http://<serveur>:9000/app/),
+# sans jeton (réseau réservé ; PTZ_TOKEN=1 pour en exiger un). Secours : vnc://<serveur>:5900.
 #
 # Variables optionnelles : PTZ_BRANCH (défaut main), PTZ_HOME (défaut ~/.local/share/ptz-director),
 # PTZ_SERVER=1|0 (forcer le mode serveur ou bureau), PTZ_NO_LAUNCH=1 pour ne pas démarrer l'application à la fin.
@@ -163,18 +163,21 @@ fi
 if [ "$SERVER" = 1 ]; then
 # ---------------------------------------------------------------- 5. SERVEUR : réseau, écran virtuel, service
 say "Accès réseau (iPad) et service au démarrage"
-# config.json : écouter sur le réseau (pas seulement 127.0.0.1) et exiger un jeton d'accès
-TOKEN="$(node -e '
+# config.json : écouter sur le réseau, SANS jeton (réseau/VLAN réservé à la régie ; mettez PTZ_TOKEN=1
+# pour en garder un) et tous les réglages ouverts au navigateur (l'iPad est le seul écran du serveur)
+PORT="$(PTZ_TOKEN="${PTZ_TOKEN:-0}" node -e '
   const fs = require("fs"), f = process.argv[1];
   const c = JSON.parse(fs.readFileSync(f, "utf8"));
   c.server = c.server || {};
   if (!c.server.host || c.server.host === "127.0.0.1" || c.server.host === "localhost") c.server.host = "0.0.0.0";
-  if (!c.server.token) c.server.token = require("crypto").randomBytes(9).toString("base64url");
+  if (process.env.PTZ_TOKEN === "1") { if (!c.server.token) c.server.token = require("crypto").randomBytes(9).toString("base64url"); }
+  else c.server.token = "";
   c.server.enabled = true;
+  c.server.remoteSettings = true;
   fs.writeFileSync(f, JSON.stringify(c, null, 2) + "\n");
-  process.stdout.write(c.server.token + " " + (c.server.port || 9000));
+  process.stdout.write((c.server.port || 9000) + (c.server.token ? "?token=" + c.server.token : ""));
 ' "$APP_DIR/config.json")"
-PORT="${TOKEN#* }"; TOKEN="${TOKEN% *}"
+Q=""; case "$PORT" in *\?token=*) Q="?${PORT#*\?}"; PORT="${PORT%%\?*}";; esac
 
 # mot de passe du partage d'écran (gardé d'une installation à l'autre)
 VNC_PASS_FILE="$PTZ_HOME/vnc-password.txt"
@@ -251,16 +254,16 @@ cat <<MSG
   $( [ "$HAS_SYSTEMD" = 1 ] && echo "PTZ Director tourne comme service (démarre tout seul au boot)" || echo "PTZ Director installé (sans systemd : lancez ptz-director-server)") – version $(node -p "require('$APP_DIR/package.json').version")
 
   iPad (Safari, puis Partager → Sur l'écran d'accueil) :
-      http://$IP:$PORT/ipad?token=$TOKEN
-  Fenêtre de contrôle (vidéo, joystick) dans un navigateur :
-      http://$IP:$PORT/app/?token=$TOKEN
-  Réglages (caméras, RTSP, détecteur) – la fenêtre de l'app, depuis le Mac :
+      http://$IP:$PORT/ipad$Q
+  L'app complète dans le navigateur (vidéo, joystick, ⚙ Settings : caméras, RTSP, tracking, mises à jour) :
+      http://$IP:$PORT/app/$Q        (ou sur l'iPad : maintenir ⚙ SETUP → ⚙ Réglages complets)
+  Secours – la fenêtre de l'app sur l'écran virtuel, depuis un Mac :
       Finder → Aller → Se connecter au serveur…  vnc://$IP:5900   mot de passe : $VNC_PASS
 
   État / journal : sudo systemctl status ptz-director   ·   journalctl -u ptz-director -f
   Redémarrer     : sudo systemctl restart ptz-director
   Mettre à jour  : bouton « Update » dans l'app, ou la commande  ptz-director-update
-  Configuration  : $APP_DIR/config.json (jeton : server.token ; mot de passe écran : $VNC_PASS_FILE)
+  Configuration  : $APP_DIR/config.json (mot de passe écran : $VNC_PASS_FILE)
 MSG
 exit 0
 fi

@@ -91,8 +91,16 @@ function renderChrome(state) {
 }
 
 let frame = 0;
+let settingsAsked = new URLSearchParams(location.search).has('settings'); // /app/?settings : open Settings at once
 function render(state) {
   app.state = state;
+  // headless server (server.remoteSettings): the browser gets the full app, Settings included
+  const remote = WEB && !!state.server?.remoteSettings;
+  document.body.classList.toggle('remote-settings', remote);
+  if (settingsAsked && remote) {
+    settingsAsked = false;
+    setTimeout(() => openSettings(app));
+  }
   for (const fn of stateListeners) fn(state);
   cancelAnimationFrame(frame);
   frame = requestAnimationFrame(() => {
@@ -117,7 +125,8 @@ async function setTestMode(on) {
 document.getElementById('btn-test').addEventListener('click', () => app.state && setTestMode(!app.state.testMode.on));
 document.getElementById('btn-settings').addEventListener('click', () => app.state && openSettings(app));
 // In a browser (iPad, served at /app/ by the API server): settings, updates, test mode and scene
-// editing stay on the computer (.local-only is hidden), and the iPad button goes to the iPad pages.
+// editing stay on the computer (.local-only is hidden, unless server.remoteSettings is on: headless
+// server), and the iPad button goes to the iPad pages.
 const WEB = !!window.ptz.web;
 document.body.classList.toggle('web', WEB);
 if (WEB) {

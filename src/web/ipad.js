@@ -180,6 +180,7 @@
   pressable($('stop'), { onTap: () => call('stop', {}).then((r) => r && toast('STOP – toutes les caméras', 'ok', 1400)) });
   $('lights').addEventListener('click', () => call('simLights', {}));
   $('control').href = `/app/${location.search}`;
+  $('settings').href = `/app/${location.search ? `${location.search}&settings` : '?settings'}`;
 
   /** Keep one DOM node per key and update it in place (a held button must survive state updates). */
   function keyed(container, items, key, create, update) {
@@ -621,6 +622,7 @@
   function render(st) {
     if (st.simWorld) simWorldAt = performance.now();
     state = st;
+    $('settings').hidden = !st.server?.remoteSettings; // headless server: full Settings in the browser
     renderTrackView(st);
     renderStatus(st);
     renderScenes(st);

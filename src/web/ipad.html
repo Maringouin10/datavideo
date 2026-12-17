@@ -29,10 +29,14 @@
         <div class="chips" id="path-durations"></div>
         <select id="path-easing" class="select" aria-label="Courbe du PATH"></select>
         <button id="lights" class="btn" hidden title="Test : éteindre / rallumer le studio simulé">💡</button>
-        <a id="control" class="btn" href="/app/" title="Vidéo, joystick et zoom">🎛 Vidéo</a>
       </div>
       <button id="stop" class="stop" title="Arrêter toutes les caméras">STOP</button>
     </header>
+    <!-- SETUP only: the full app in this browser (video + joystick, and on a headless server every setting) -->
+    <nav class="setuplinks" aria-label="L'app complète">
+      <a id="control" class="btn" href="/app/" title="Vidéo, joystick et zoom">🎛 Vidéo &amp; joystick</a>
+      <a id="settings" class="btn" href="/app/?settings" title="Tous les réglages de l'app" hidden>⚙ Réglages complets <small>caméras · vidéo RTSP · tracking · mises à jour</small></a>
+    </nav>
 
     <main class="stage">
       <section class="scenes" id="scenes" aria-label="Scènes"></section>
