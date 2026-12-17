@@ -38,6 +38,13 @@ wget -qO- https://raw.githubusercontent.com/Maringouin10/datavideo/main/install/
 
 Installs into `~/.local/share/ptz-director/app`. Starts from the application menu, the desktop icon or the `ptz-director` command (`ptz-director --simulate` for test mode); `ptz-director-update` re-runs the installer.
 
+**Ubuntu Server (no screen)** – the same command. The installer sees there is no desktop (or force it with `PTZ_SERVER=1`) and then:
+- runs the app on a virtual screen (Xvfb) as the systemd service `ptz-director`: it starts at boot and restarts by itself (also after an in-app update);
+- makes the API listen on the network (`server.host` `0.0.0.0`) with an access token (`server.token`), and opens ports 9000 and 5900 if `ufw` is on;
+- prints the links at the end: **iPad** `http://<server>:9000/ipad?token=…`, the control window `http://<server>:9000/app/?token=…`, and the app's own window (Settings: camera IPs, RTSP, detector) over **screen sharing**, e.g. on a Mac: Finder → Go → Connect to Server… `vnc://<server>:5900` with the password in `~/.local/share/ptz-director/vnc-password.txt`.
+
+Status and log: `sudo systemctl status ptz-director`, `journalctl -u ptz-director -f`. Give the server a fixed IP (or a DHCP reservation) so the iPad link keeps working.
+
 ## Quick start (run from source)
 
 You need **Node.js 20 or newer** (<https://nodejs.org>, the LTS installer is fine) and Git.

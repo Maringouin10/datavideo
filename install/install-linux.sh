@@ -11,8 +11,13 @@
 #   4. npm install (Electron, ffmpeg pour la vidéo RTSP, détecteur de personnes) ;
 #   5. crée la commande « ptz-director », une icône dans le menu des applications et sur le Bureau.
 #
+# Ubuntu Server (sans écran) : détecté tout seul, ou forcé avec PTZ_SERVER=1. L'application tourne alors
+# sur un écran virtuel (Xvfb) comme service systemd (démarre au boot, redémarre si elle plante) ; on la
+# pilote depuis l'iPad (http://<serveur>:9000/ipad?token=…) et on voit sa fenêtre (réglages) depuis un Mac
+# avec Partage d'écran (vnc://<serveur>:5900). Le script affiche les adresses et mots de passe à la fin.
+#
 # Variables optionnelles : PTZ_BRANCH (défaut main), PTZ_HOME (défaut ~/.local/share/ptz-director),
-# PTZ_NO_LAUNCH=1 pour ne pas démarrer l'application à la fin.
+# PTZ_SERVER=1|0 (forcer le mode serveur ou bureau), PTZ_NO_LAUNCH=1 pour ne pas démarrer l'application à la fin.
 set -euo pipefail
 
 REPO="Maringouin10/datavideo"
@@ -39,6 +44,17 @@ esac
 SUDO=""
 if command -v sudo >/dev/null 2>&1; then SUDO="sudo"; fi
 
+# Serveur sans écran ? Pas d'affichage dans cette session ET (pas de bureau graphique installé, ou le système
+# ne démarre pas en mode graphique). Un ordinateur de bureau joint par SSH reste en mode bureau.
+SERVER="${PTZ_SERVER:-auto}"
+if [ "$SERVER" = auto ]; then
+  SERVER=0
+  if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    if [ ! -e /etc/systemd/system/display-manager.service ] || [ "$(systemctl get-default 2>/dev/null || echo none)" != graphical.target ]; then SERVER=1; fi
+  fi
+fi
+[ "$SERVER" = 1 ] && echo "Mode SERVEUR (sans écran) : service systemd + écran virtuel + accès réseau."
+
 # ---------------------------------------------------------------- 1. paquets système
 say "Bibliothèques système (Electron, téléchargement)"
 if command -v apt-get >/dev/null 2>&1 && [ -n "$SUDO" ]; then
@@ -52,6 +68,8 @@ if command -v apt-get >/dev/null 2>&1 && [ -n "$SUDO" ]; then
     # shellcheck disable=SC2086
     p="$(pick $alt || true)"; if [ -n "$p" ]; then pkgs+=("$p"); fi
   done
+  # serveur : écran virtuel, partage d'écran (VNC), polices (texte et émojis de l'interface)
+  [ "$SERVER" = 1 ] && pkgs+=(xvfb x11vnc fonts-dejavu-core fonts-noto-color-emoji)
   $SUDO apt-get install -y -qq "${pkgs[@]}" || warn "Certains paquets n'ont pas pu être installés ; l'application peut quand même fonctionner."
 elif command -v dnf >/dev/null 2>&1 && [ -n "$SUDO" ]; then
   $SUDO dnf install -y curl tar xz unzip nss atk at-spi2-atk cups-libs libdrm gtk3 mesa-libgbm libXScrnSaver \
@@ -140,6 +158,111 @@ if [ -x "$FF" ] || command -v ffmpeg >/dev/null 2>&1; then
   echo "ffmpeg : OK (vidéo RTSP disponible)"
 else
   warn "ffmpeg introuvable : la vidéo en direct sera désactivée (sudo apt install ffmpeg pour l'ajouter)."
+fi
+
+if [ "$SERVER" = 1 ]; then
+# ---------------------------------------------------------------- 5. SERVEUR : réseau, écran virtuel, service
+say "Accès réseau (iPad) et service au démarrage"
+# config.json : écouter sur le réseau (pas seulement 127.0.0.1) et exiger un jeton d'accès
+TOKEN="$(node -e '
+  const fs = require("fs"), f = process.argv[1];
+  const c = JSON.parse(fs.readFileSync(f, "utf8"));
+  c.server = c.server || {};
+  if (!c.server.host || c.server.host === "127.0.0.1" || c.server.host === "localhost") c.server.host = "0.0.0.0";
+  if (!c.server.token) c.server.token = require("crypto").randomBytes(9).toString("base64url");
+  c.server.enabled = true;
+  fs.writeFileSync(f, JSON.stringify(c, null, 2) + "\n");
+  process.stdout.write(c.server.token + " " + (c.server.port || 9000));
+' "$APP_DIR/config.json")"
+PORT="${TOKEN#* }"; TOKEN="${TOKEN% *}"
+
+# mot de passe du partage d'écran (gardé d'une installation à l'autre)
+VNC_PASS_FILE="$PTZ_HOME/vnc-password.txt"
+if [ ! -s "$VNC_PASS_FILE" ]; then
+  head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 8 > "$VNC_PASS_FILE"
+  chmod 600 "$VNC_PASS_FILE"
+fi
+VNC_PASS="$(cat "$VNC_PASS_FILE")"
+if command -v x11vnc >/dev/null 2>&1; then
+  x11vnc -storepasswd "$VNC_PASS" "$PTZ_HOME/vnc.passwd" >/dev/null 2>&1
+  chmod 600 "$PTZ_HOME/vnc.passwd"
+else
+  warn "x11vnc absent : pas de partage d'écran (sudo apt install x11vnc puis relancez le script)."
+fi
+
+mkdir -p "$BIN_DIR"
+cat > "$BIN_DIR/ptz-director-server" <<SRV
+#!/usr/bin/env bash
+# PTZ Director sans écran : écran virtuel :99 + partage d'écran (port 5900) + l'application.
+# Lancé par le service systemd « ptz-director » (sudo systemctl status ptz-director).
+export DISPLAY=:99
+Xvfb :99 -screen 0 1440x920x24 -nolisten tcp >/dev/null 2>&1 &   # écran = taille de la fenêtre de l'app
+for _ in \$(seq 100); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
+if command -v x11vnc >/dev/null 2>&1 && [ -f "$PTZ_HOME/vnc.passwd" ]; then
+  x11vnc -display :99 -rfbauth "$PTZ_HOME/vnc.passwd" -rfbport 5900 -forever -shared -noxdamage -quiet >/dev/null 2>&1 &
+fi
+exec "$ELECTRON" "$APP_DIR" $SANDBOX_FLAG "\$@"
+SRV
+chmod +x "$BIN_DIR/ptz-director-server"
+
+cat > "$BIN_DIR/ptz-director-update" <<UPD
+#!/usr/bin/env bash
+# Réinstalle la dernière version depuis GitHub (config.json conservé) et redémarre le service
+curl -fsSL https://raw.githubusercontent.com/$REPO/$BRANCH/install/install-linux.sh | PTZ_BRANCH=$BRANCH PTZ_SERVER=1 bash
+UPD
+chmod +x "$BIN_DIR/ptz-director-update"
+
+HAS_SYSTEMD=0
+if [ -n "$SUDO" ] && [ -d /run/systemd/system ]; then HAS_SYSTEMD=1; fi
+if [ "$HAS_SYSTEMD" = 1 ]; then
+  $SUDO tee /etc/systemd/system/ptz-director.service >/dev/null <<UNIT
+[Unit]
+Description=PTZ Director (caméras PTZ, page iPad)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$(id -un)
+Environment=HOME=$HOME
+WorkingDirectory=$APP_DIR
+ExecStart=$BIN_DIR/ptz-director-server
+# quitte = redémarre (aussi après une mise à jour faite depuis l'application)
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  $SUDO systemctl daemon-reload
+  $SUDO systemctl enable ptz-director >/dev/null 2>&1
+  if [ "${PTZ_NO_LAUNCH:-0}" != 1 ]; then $SUDO systemctl restart ptz-director; fi
+else
+  warn "systemd introuvable : lancez l'application vous-même avec  $BIN_DIR/ptz-director-server"
+fi
+
+# pare-feu Ubuntu (ufw) actif : ouvrir la page iPad et le partage d'écran
+if [ -n "$SUDO" ] && command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then
+  $SUDO ufw allow "$PORT/tcp" >/dev/null && $SUDO ufw allow 5900/tcp >/dev/null && echo "Pare-feu : ports $PORT et 5900 ouverts."
+fi
+
+IP="$(hostname -I 2>/dev/null | awk '{print $1}')"; IP="${IP:-<adresse-du-serveur>}"
+say "Terminé !"
+cat <<MSG
+  $( [ "$HAS_SYSTEMD" = 1 ] && echo "PTZ Director tourne comme service (démarre tout seul au boot)" || echo "PTZ Director installé (sans systemd : lancez ptz-director-server)") – version $(node -p "require('$APP_DIR/package.json').version")
+
+  iPad (Safari, puis Partager → Sur l'écran d'accueil) :
+      http://$IP:$PORT/ipad?token=$TOKEN
+  Fenêtre de contrôle (vidéo, joystick) dans un navigateur :
+      http://$IP:$PORT/app/?token=$TOKEN
+  Réglages (caméras, RTSP, détecteur) – la fenêtre de l'app, depuis le Mac :
+      Finder → Aller → Se connecter au serveur…  vnc://$IP:5900   mot de passe : $VNC_PASS
+
+  État / journal : sudo systemctl status ptz-director   ·   journalctl -u ptz-director -f
+  Redémarrer     : sudo systemctl restart ptz-director
+  Mettre à jour  : bouton « Update » dans l'app, ou la commande  ptz-director-update
+  Configuration  : $APP_DIR/config.json (jeton : server.token ; mot de passe écran : $VNC_PASS_FILE)
+MSG
+exit 0
 fi
 
 # ---------------------------------------------------------------- 5. lanceurs
