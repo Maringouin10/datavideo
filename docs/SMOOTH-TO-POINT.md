@@ -26,7 +26,7 @@ Each tick every axis gets a **speed**, not a position: VISCA *Pan-tiltDrive* (di
 - **Feed-forward:** the speed of the curve `velocityLeadMs` (80 ms) from now, which covers the command delay and the head's acceleration.
 - **Feedback:** the measured lag (≈10 position readings per second) is closed over ~0.35 s, plus an integral that learns a steady lag (the camera's real speeds differing from the speed model).
 - **No overshoot:** the speed is capped so the remaining distance still takes at least 0.3 s – the head never passes the target and comes back. An axis never reverses during the curve.
-- **Hysteresis:** once an axis rolls, its slowest speed is kept down to a fifth of it, so the head glides instead of stop-start at the slow ends of the curve.
+- **Slow ends of the curve:** an axis starts once the curve needs half of its slowest speed, and once it rolls it never stops before the target: it keeps its slowest speed (a little ahead of the curve if the camera cannot go slower) and stops only when ~0.15 s of travel remains. Stop-and-go at the slow start/end of an S-curve was the jerk seen on real heads, whose slowest speed is often faster than the speed model. While held at that speed and ahead, the integral does not wind up. On a very slow, short move an axis may therefore arrive before the others: the camera cannot go slower than its index 1.
 - **Dead-man:** a speed order is a standing order. Without a new value within 0.5 s (frozen app) the camera stops by itself.
 - **Landing** as below: the last millimetres are an exact closed-loop "go to".
 
@@ -62,6 +62,7 @@ The automated tests (`test/smooth.test.js`) assert these properties on every run
 |---|---|
 | Path jerks (à-coups) | `smooth.driveMode: "velocity"` (default). Zoom stepping: `"velocity-pt"` |
 | Speed mode: heads lag a bit at the end | raise `smooth.velocityLeadMs` (e.g. 150) |
+| Very slow moves arrive early on one axis | the camera's slowest speed is the limit: lengthen less, or use a faster easing (`easeInOutSine`) |
 | Log shows "command buffer full" | lower `smooth.tickHz` (e.g. 10) and raise `smooth.lookaheadMs` (e.g. 250) |
 | Motion slightly stepped at very slow speeds | raise `smooth.lookaheadMs` |
 | Heads lag behind and land late | raise `smooth.speedHeadroom` (1.5), or lower `motion.speedExponent` |

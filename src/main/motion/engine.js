@@ -426,31 +426,49 @@ class MotionEngine extends EventEmitter {
     const dtS = move.lastVelTick ? Math.min(0.2, (now - move.lastVelTick) / 1000) : 0;
     move.lastVelTick = now;
     move.lagSum = move.lagSum || {};
+    move.atMin = move.atMin || {};
+    move.rolling = move.rolling || {};
     const want = (a) => {
       const dir = Math.sign(tr.end[a] - tr.start[a]);
       let v = Math.abs(a1[a] - a0[a]) / span;
+      let cap = Infinity;
       if (fresh) {
         const lag = (tr.at(camera.positionAt - move.run.t0)[a] - camera.position[a]) * dir;
         const travel = Math.abs(tr.end[a] - tr.start[a]);
-        move.lagSum[a] = clamp((move.lagSum[a] || 0) + lag * dtS, -travel, travel);
+        // anti-windup: while held at the slowest speed and ahead of the curve, being ahead is
+        // expected (the camera cannot go slower) – do not let it pile up and slow the next phase
+        if (!(move.atMin[a] && lag < 0)) move.lagSum[a] = clamp((move.lagSum[a] || 0) + lag * dtS, -travel, travel);
         v += lag / VELOCITY_TAU_S + move.lagSum[a] / (VELOCITY_TAU_S * VELOCITY_TI_S);
         // never faster than what still stops ON the target: no overshoot, no bounce back at the end
         const pose = camera.poseNow?.();
         const at = pose && Number.isFinite(pose[a]) ? pose[a] : camera.position[a];
-        v = Math.min(v, Math.max(0, (tr.end[a] - at) * dir) / VELOCITY_STOP_S);
+        cap = Math.max(0, (tr.end[a] - at) * dir) / VELOCITY_STOP_S;
+        v = Math.min(v, cap);
       }
-      return { dir, v: Math.max(0, v) };
+      return { dir, v: Math.max(0, v), cap };
+    };
+    /**
+     * Slow ends of the curve: an axis starts once the curve needs half of its slowest speed, and
+     * once it rolls it NEVER stops before the target – it keeps its slowest speed, a little ahead of
+     * the curve if the camera cannot go slower. Stopping and restarting there is what jerks
+     * ("roule, arrête, roule, arrête"), especially when a camera's slowest speed is faster than the
+     * speed model says. It stops only when the remaining distance asks for it (the cap).
+     */
+    const floor = (a, v, cap, slowest, level) => {
+      let out = level;
+      // ... released when less than ~0.15 s at that speed remains (command delay + braking)
+      if (out < 1 && move.rolling[a] && cap * VELOCITY_STOP_S >= slowest * 0.15) out = 1;
+      move.rolling[a] = out >= 1;
+      move.atMin[a] = out === 1 && v < slowest;
+      return out;
     };
 
     const d = { panDir: 0, panSpeed: 1, tiltDir: 0, tiltSpeed: 1 };
     for (const a of ['pan', 'tilt']) {
       if (!tr.axes.includes(a)) continue;
-      const { dir, v } = want(a);
+      const { dir, v, cap } = want(a);
       const model = camera.speed[a];
-      // same hysteresis as the zoom: once rolling, the slowest speed is kept down to a fifth of it
-      let idx = model.indexNearest(v);
-      if (idx === 0 && move.rolling?.[a] && v >= model.unitsPerSec(1) * 0.2) idx = 1;
-      move.rolling = { ...move.rolling, [a]: idx > 0 };
+      const idx = floor(a, v, cap, model.unitsPerSec(1), model.indexNearest(v));
       if (idx > 0) {
         d[`${a}Dir`] = dir; // VISCA drive: +1 = towards bigger pan / tilt values (right / up)
         d[`${a}Speed`] = idx;
@@ -459,11 +477,9 @@ class MotionEngine extends EventEmitter {
     if (tr.axes.includes('zoom') && settings.driveMode === 'velocity-pt') {
       this._pursueZoom(move, t, settings, fresh);
     } else if (tr.axes.includes('zoom')) {
-      const { dir, v } = want('zoom');
-      // Hysteresis: the zoom starts once the slowest speed fits (half of it), then keeps at least that
-      // speed down to a fifth of it, so it glides instead of stopping and restarting on each tick.
-      const level = zoomLevelFor(v, camera.zoomMaxUnitsPerSec, move.zoomRolling ? 0.2 : 0.5);
-      move.zoomRolling = level >= 0;
+      const { dir, v, cap } = want('zoom');
+      // zoom levels 0..7 are handled as 1..8 by the same rule
+      const level = floor('zoom', v, cap, camera.zoomMaxUnitsPerSec / 8, zoomLevelFor(v, camera.zoomMaxUnitsPerSec) + 1) - 1;
       d.zoomDir = level < 0 ? 0 : dir;
       d.zoomSpeed = Math.max(0, level);
     }

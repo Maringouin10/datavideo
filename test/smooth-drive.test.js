@@ -63,7 +63,8 @@ for (const driveMode of ['velocity-pt', 'position']) test(`Smooth-to-Point (${dr
     const starts = series.map((s) => firstTime(s, (p) => p > 0.03));
     const arrivals = series.map((s) => firstTime(s, (p) => p > 0.97));
     const spread = (xs) => Math.max(...xs) - Math.min(...xs);
-    assert.ok(spread(starts) < 150, `start spread ${spread(starts).toFixed(0)} ms`);
+    // velocity zoom starts directly at its slowest speed (8 speeds only): its 3 % can come a little earlier
+    assert.ok(spread(starts) < (driveMode === 'velocity' ? 200 : 150), `start spread ${spread(starts).toFixed(0)} ms`);
     // velocity zoom has only 8 speeds (VISCA): a short zoom ends up to ~0.2 s early; pan/tilt stay within 150 ms
     const ptArrivals = arrivals.filter((_, i) => i % 3 !== 2);
     assert.ok(spread(ptArrivals) < 150, `pan/tilt arrival spread ${spread(ptArrivals).toFixed(0)} ms`);
@@ -122,6 +123,37 @@ test('velocity drive: if the app stops ticking, the camera stops by itself (dead
     assert.ok(a < 1000, `stopped well before the end (${a})`);
     rig.engine.timer = null;
   } finally {
+    rig.stop();
+  }
+});
+
+test('velocity drive, slow S-curve on a camera whose slowest speeds are faster than the model: no stop-and-go', async () => {
+  const rig = await makeRig({ cameras: 1, smooth: { driveMode: 'velocity' } });
+  rig.head('cam1').cfg.speedExponent = 1.0; // index 1 ≈ 2.6 °/s instead of the ~0.5 °/s the app assumes
+  const rec = sampler(rig);
+  const end = { pan: 300, tilt: 80 };
+  try {
+    const info = await rig.engine.moveTo([{ camera: 'cam1', ...end }], { durationMs: 6000, easing: 'easeInOutCubic' });
+    assert.equal((await info.done).status, 'completed');
+    rec.stop();
+    for (const a of ['pan', 'tilt']) {
+      const pts = rec.samples.map((x) => ({ t: x.t, p: x.cam1[a] }));
+      const first = pts.findIndex((x) => Math.abs(x.p) > 0.5);
+      const last = pts.findIndex((x) => Math.abs(x.p - end[a]) < 0.5);
+      let stops = 0;
+      let moving = true;
+      for (let i = first + 8; i < last; i++) {
+        const v = Math.abs(pts[i].p - pts[i - 8].p) / ((pts[i].t - pts[i - 8].t) / 1000);
+        if (moving && v < 0.5) {
+          stops++;
+          moving = false;
+        } else if (!moving && v > 2) moving = true;
+      }
+      assert.equal(stops, 0, `${a} stopped ${stops} time(s) before its target`);
+    }
+    assert.deepEqual({ pan: rig.head('cam1').position.pan, tilt: rig.head('cam1').position.tilt }, end);
+  } finally {
+    rec.stop();
     rig.stop();
   }
 });

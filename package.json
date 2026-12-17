@@ -1,7 +1,7 @@
 {
   "name": "ptz-director",
   "productName": "PTZ Director",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "description": "Multi-camera scene control with synchronized Smooth-to-Point moves for Datavideo PTC-145T PTZ cameras (VISCA over IP). Stream Deck / Companion ready.",
   "main": "main.js",
   "author": "maringouin10",
